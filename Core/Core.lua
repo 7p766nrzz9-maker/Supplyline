@@ -1313,8 +1313,6 @@ local HELP = {
 }
 
 SLASH_SUPPLYLINE1 = "/sl"
-SLASH_SUPPLYLINE2 = "/supplyline"
-SLASH_SUPPLYLINE3 = "/ra"   -- old Reagent Atlas command
 
 -- colorblind / high-contrast pin palette toggle
 local STD_PALETTE = {

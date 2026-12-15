@@ -2,6 +2,8 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **One command (3.14.29).** Supplyline's only slash command is now `/sl` (any case). The old `/supplyline` and `/ra`
+  aliases are gone.
 - **Quick-Jump recents and keys (3.14.28).** With nothing typed, Quick-Jump lists the last 5 items or zones you looked up or
   farmed. Up/Down move a cyan highlight and Enter opens it; a hint line explains the keys. Tracker rows gain "Start farm
   route" on their right-click menu.
