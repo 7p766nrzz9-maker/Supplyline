@@ -2,7 +2,7 @@
 ## Title: |TInterface\AddOns\Supplyline\Media\Brand\MinimapIcon:16:16|t Supplyline
 ## Notes: Where to farm every profession and cooking reagent in WoW Forever: nodes, mobs, skinning, vendors, fishing - on your map, in tooltips and in a shopping list.
 ## Author: Teacin
-## Version: 3.14.29
+## Version: 3.14.30
 ## SavedVariables: SupplylineDB
 ## OptionalDeps: LibSharedMedia-3.0, TomTom, GatherMate2, ForeverGather
 ## IconTexture: Interface\AddOns\Supplyline\Media\Brand\MinimapIcon

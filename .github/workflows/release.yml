@@ -1,0 +1,48 @@
+# Publishes a Supplyline release automatically (approved by the owner, Dec 2026).
+# Push a branch named release/vX.Y.Z whose Supplyline.toc says "## Version: X.Y.Z", and this job
+# merges it into main, tags vX.Y.Z, publishes a GitHub release with the newest CHANGELOG entry,
+# and deletes the branch.
+name: Release
+
+on:
+  push:
+    branches: ['release/v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the version matches the branch
+        run: |
+          VER="${GITHUB_REF_NAME#release/v}"
+          TOC=$(sed -n 's/^## Version: *//p' Supplyline.toc | tr -d '\r')
+          echo "branch $VER, toc $TOC"
+          if [ "$VER" != "$TOC" ]; then echo "Supplyline.toc says $TOC, not $VER"; exit 1; fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VER" >/dev/null; then echo "v$VER is already released"; exit 1; fi
+
+      - name: Merge into main, tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#release/v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898169+github-actions[bot]@users.noreply.github.com"
+          git checkout main
+          git merge --no-ff "origin/$GITHUB_REF_NAME" -m "Release v$VER"
+          git push origin main
+          git tag -a "v$VER" -m "Supplyline $VER"
+          git push origin "v$VER"
+          awk '/^- \*\*/{n++} n==1' CHANGELOG.md > notes.md
+          gh release create "v$VER" --title "Supplyline $VER" --notes-file notes.md --verify-tag
+          git push origin --delete "$GITHUB_REF_NAME" || true
