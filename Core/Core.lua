@@ -986,7 +986,7 @@ end
 function ns.CloseButton(parent, onClick)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(18, 18)
-    local fs = b:CreateFontString(nil, "OVERLAY"); fs:SetFontObject(ns.fontBig); fs:SetPoint("CENTER"); fs:SetText(ns.Sym("\226\156\149", "x"))
+    local fs = b:CreateFontString(nil, "OVERLAY"); fs:SetFontObject(ns.fontBig); fs:SetPoint("CENTER"); fs:SetText("X")   -- plain X: no missing-glyph box on older fonts
     fs:SetTextColor(ns.T.dim[1], ns.T.dim[2], ns.T.dim[3])
     b:SetScript("OnEnter", function() fs:SetTextColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3]) end)
     b:SetScript("OnLeave", function() fs:SetTextColor(ns.T.dim[1], ns.T.dim[2], ns.T.dim[3]) end)
