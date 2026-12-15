@@ -128,9 +128,9 @@ local function newCard(i)
     c.border = border
     -- a second, outer cyan line so the recommended map stands out clearly
     local glow = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    glow:SetPoint("TOPLEFT", border, "TOPLEFT", -2, 2); glow:SetPoint("BOTTOMRIGHT", border, "BOTTOMRIGHT", 2, -2)
-    glow:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    glow:SetBackdropBorderColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.45)
+    glow:SetPoint("TOPLEFT", border, "TOPLEFT", -1, 1); glow:SetPoint("BOTTOMRIGHT", border, "BOTTOMRIGHT", 1, -1)
+    glow:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 2 })
+    glow:SetBackdropBorderColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
     glow:SetFrameLevel(border:GetFrameLevel() + 1)
     glow:EnableMouse(false)
     glow:Hide()

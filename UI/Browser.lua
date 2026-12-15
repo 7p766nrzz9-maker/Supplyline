@@ -1206,6 +1206,8 @@ function ns.BuildVerdict(card)
         local qty = need or (detail.qty and detail.qty[itemID]) or 20
         if not keepQty then v.qty:SetText(tostring(qty)) end
         local vd = ns.Verdict(itemID, qty)
+        -- the zone map's recommended zone follows the Farm card's zone, so the two always agree
+        detail.recMap = (vd and vd.map) or (best and (best.map or (best.spawns and ns.NearestPoint(best.spawns)))) or nil
         v.pick = vd.pick
         local have = ns.ItemCount(itemID)
         v.title:SetText(ns.Accent("Buy or Farm"))
@@ -1387,8 +1389,7 @@ local function showItem(itemID)
     if #sections == 0 then addText(ns.Gray("No known source yet. Loot it once and Supplyline will remember where."), nil, 0) end
     renderSections(sections)
     if ns.MiniMap.frame and not detail.keepMap then
-        local rec = best and (best.map or (best.spawns and (ns.NearestPoint(best.spawns))))
-        ns.MiniMap:Show(mapEntries, nil, nil, itemID, rec or false)
+        ns.MiniMap:Show(mapEntries, nil, nil, itemID, detail.recMap or false)
     end
     -- recipes that use it
     local rs = recipesUsing(itemID)

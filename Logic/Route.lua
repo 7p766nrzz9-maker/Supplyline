@@ -1526,7 +1526,7 @@ local function buildOptions()
     tinsert(UISpecialFrames, "SupplylineRouteOptions")          -- Escape closes it
     opt.title = opt:CreateFontString(nil, "OVERLAY"); opt.title:SetFontObject(ns.fontBig)
     opt.title:SetPoint("TOPLEFT", OPT_PAD, -10); opt.title:SetText(ns.Accent("Route Options"))
-    local close = ns.FlatButton(opt, ns.Sym("\226\156\149", "x"), 22, 22, function() opt:Hide() end)
+    local close = ns.FlatButton(opt, "X", 22, 22, function() opt:Hide() end)
     close:SetPoint("TOPRIGHT", -8, -8)
     -- a click anywhere else closes it
     local catcher = CreateFrame("Button", nil, UIParent)
@@ -1729,7 +1729,7 @@ local function buildHUD()
     local close = CreateFrame("Button", nil, hud)
     close:SetSize(16, 16); close:SetPoint("TOPRIGHT", -3, -3)
     hud.closeBtn = close
-    close.t = close:CreateFontString(nil, "OVERLAY"); close.t:SetFontObject(ns.font); close.t:SetPoint("CENTER"); close.t:SetText(ns.Sym("\226\156\149", "x"))
+    close.t = close:CreateFontString(nil, "OVERLAY"); close.t:SetFontObject(ns.font); close.t:SetPoint("CENTER"); close.t:SetText("X")
     close:SetScript("OnClick", function()
         if Route.active then Route.Stop() else hud:Hide() end
     end)
