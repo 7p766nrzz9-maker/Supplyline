@@ -1,6 +1,6 @@
 # Supplyline (WoW Forever)
 
-Formerly *Reagent Atlas*. Commands: `/sl` or `/supplyline` (the old `/ra` still works).
+Command: `/sl` (WoW commands ignore case, so `/SL` works too).
 
 ## What's new
 
