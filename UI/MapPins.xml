@@ -1,0 +1,9 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.blizzard.com/wow/ui/ ..\FrameXML\UI.xsd">
+    <!-- World map pin; behaviour comes from SupplylinePinMixin (MapPins.lua) -->
+    <Frame name="SupplylineWorldMapPinTemplate" mixin="SupplylinePinMixin" enableMouse="true" virtual="true">
+        <Size x="14" y="14"/>
+        <Scripts>
+            <OnLoad method="OnLoad"/>
+        </Scripts>
+    </Frame>
+</Ui>

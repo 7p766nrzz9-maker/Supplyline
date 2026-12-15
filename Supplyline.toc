@@ -1,0 +1,45 @@
+## Interface: 16001
+## Title: |TInterface\AddOns\Supplyline\Media\Brand\MinimapIcon:16:16|t Supplyline
+## Notes: Where to farm every profession and cooking reagent in WoW Forever: nodes, mobs, skinning, vendors, fishing - on your map, in tooltips and in a shopping list.
+## Author: Teacin
+## Version: 3.14.28
+## SavedVariables: SupplylineDB
+## OptionalDeps: LibSharedMedia-3.0, TomTom, GatherMate2, ForeverGather
+## IconTexture: Interface\AddOns\Supplyline\Media\Brand\MinimapIcon
+## AddonCompartmentFunc: Supplyline_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: Supplyline_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: Supplyline_OnAddonCompartmentLeave
+
+# Core: shared helpers, colours, fonts, settings, slash commands
+Core\Core.lua
+
+# Data: generated tables (items, mobs, nodes, recipes, zones, fish)
+Data\Data_Meta.lua
+Data\Data_Items.lua
+Data\Data_Npcs.lua
+Data\Data_Objects.lua
+Data\Data_Recipes.lua
+Data\Data_RecipeSources.lua
+Data\Data_Zones.lua
+Data\Data_Fish.lua
+Data\Data_MapOverlays.lua
+
+# Logic: where things come from, answers, prices, routes
+Logic\Sources.lua
+Logic\Integrations.lua
+Logic\RecipeSources.lua
+Logic\Answer.lua
+Logic\Prices.lua
+Logic\Route.lua
+Logic\Learn.lua
+
+# UI: windows, map, minimap, tooltips
+UI\MapPins.lua
+UI\MapPins.xml
+UI\Tracker.lua
+UI\MiniMap.lua
+UI\Browser.lua
+UI\Home.lua
+UI\Welcome.lua
+UI\MinimapButton.lua
+UI\Tooltip.lua
