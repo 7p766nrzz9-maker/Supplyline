@@ -2,6 +2,8 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **More gathering spots (3.14.30).** 2,302 extra herb and ore node positions across 34 node types (Copper to Black Lotus),
+  merged into the data build. More pins on the map and fuller, better-spread farming routes.
 - **One command (3.14.29).** Supplyline's only slash command is now `/sl` (any case). The old `/supplyline` and `/ra`
   aliases are gone.
 - **Quick-Jump recents and keys (3.14.28).** With nothing typed, Quick-Jump lists the last 5 items or zones you looked up or
