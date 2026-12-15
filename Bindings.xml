@@ -1,0 +1,11 @@
+<Bindings>
+    <Binding name="SUPPLYLINE_NEXT_NODE" header="SUPPLYLINE" category="ADDONS">
+        if Supplyline_NextNode then Supplyline_NextNode() end
+    </Binding>
+    <Binding name="SUPPLYLINE_REVERSE_ROUTE" category="ADDONS">
+        if Supplyline_ReverseRoute then Supplyline_ReverseRoute() end
+    </Binding>
+    <Binding name="SUPPLYLINE_QUICK_JUMP" category="ADDONS">
+        if Supplyline_QuickJump then Supplyline_QuickJump() end
+    </Binding>
+</Bindings>
