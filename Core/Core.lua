@@ -915,9 +915,12 @@ function ns.PlayUISound(kind)
     if kit then pcall(PlaySound, kit, "SFX") end
 end
 
--- tab: borderless at rest with a cyan underline when selected; on hover a grey pill with a
--- black border fades in around the word (it sits inside the tab, so it never touches the
--- neighbouring tabs), and the word turns white.
+-- tab (Cartographer style): plain words on the header strip. The selected tab is bright white over a
+-- floating cyan bar (drawn by its window, or by the tab itself unless hideOwnLine is set); the others
+-- are muted grey, and on hover brighten and show a faint 1px cyan underline.
+local TAB_ON   = { 0.95, 0.97, 0.99 }   -- selected
+local TAB_OFF  = { 0.60, 0.64, 0.70 }   -- at rest
+local TAB_HOV  = { 0.90, 0.95, 0.99 }   -- hovered
 function ns.Tab(parent, label, onClick)
     local A = ns.T.accent
     local b = CreateFrame("Button", nil, parent)
@@ -927,28 +930,29 @@ function ns.Tab(parent, label, onClick)
     b:SetFontString(fs)
     b:SetText(label)
     b:SetSize(math.max(40, (fs:GetStringWidth() or 40) + 22), 24)
-    fs:SetTextColor(ns.T.text[1], ns.T.text[2], ns.T.text[3])
+    fs:SetTextColor(TAB_OFF[1], TAB_OFF[2], TAB_OFF[3])
 
-    -- hover pill: 9px of padding either side of the word, 3px above and below it
-    local ox, oy = -2, -1
-    -- the border is a solid black pill with the grey pill 1px smaller on top: an exact 1px edge.
-    -- (A thin ring image shrunk to tab size blurs; this never does.)
-    local rim = ns.Pill(b, "fill", "BACKGROUND", -1); rim:SetColor(0, 0, 0, 1); rim:SetAlpha(0)
-    local bg = ns.Pill(b, "fill", "BACKGROUND", 0); bg:SetColor(0.22, 0.23, 0.25, 1); bg:SetAlpha(0)
-    rim:Place(b, ox, oy); bg:Place(b, ox - 1, oy - 1)
+    -- the selected tab's own bar (windows with a gliding bar set hideOwnLine and draw their own)
     local line = b:CreateTexture(nil, "ARTWORK", nil, 2); line:SetHeight(2)
-    line:SetPoint("BOTTOMLEFT", 8, 0); line:SetPoint("BOTTOMRIGHT", -8, 0)
+    line:SetPoint("BOTTOMLEFT", 10, 0); line:SetPoint("BOTTOMRIGHT", -10, 0)
     line:SetColorTexture(A[1], A[2], A[3], 1); line:SetAlpha(0)
+    -- hover underline for tabs that aren't selected: 1px, muted cyan
+    local hov = b:CreateTexture(nil, "ARTWORK", nil, 1); hov:SetHeight(1)
+    hov:SetPoint("BOTTOMLEFT", 10, 0); hov:SetPoint("BOTTOMRIGHT", -10, 0)
+    hov:SetColorTexture(0, 0.81, 1, 0.30); hov:SetAlpha(0)
 
     local amt = 0
     local function paint(k)
         b:SetFrameLevel(k > 0.02 and (baseLevel + 10) or baseLevel)
-        bg:SetAlpha(k)
-        rim:SetAlpha(k)
-        -- the cyan underline marks the selected tab; it steps aside while the pill shows
-        line:SetAlpha((b.selected and not b.hideOwnLine) and (1 - k) or 0)
-        local from = b.selected and A or ns.T.text
-        fs:SetTextColor(from[1] + (1 - from[1]) * k, from[2] + (1 - from[2]) * k, from[3] + (1 - from[3]) * k)
+        line:SetAlpha((b.selected and not b.hideOwnLine) and 1 or 0)
+        if b.selected then
+            hov:SetAlpha(0)
+            fs:SetTextColor(TAB_ON[1], TAB_ON[2], TAB_ON[3], 1)
+        else
+            hov:SetAlpha(k)
+            fs:SetTextColor(TAB_OFF[1] + (TAB_HOV[1] - TAB_OFF[1]) * k, TAB_OFF[2] + (TAB_HOV[2] - TAB_OFF[2]) * k,
+                TAB_OFF[3] + (TAB_HOV[3] - TAB_OFF[3]) * k, 1)
+        end
     end
 
     local drv = CreateFrame("Frame", nil, b)
