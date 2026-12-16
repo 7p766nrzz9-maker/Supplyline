@@ -20,6 +20,11 @@ local GATHER_S = 5         -- seconds spent at each node (cast + loot), for esti
 local HIT_WINDOW = 25      -- seconds after reaching a node in which loot counts as "the node was there"
 local YIELD = { ore = 1.8, herb = 1.6, pool = 3 }   -- items per node, for estimates
 Route.YIELD = YIELD
+-- share of a zone's spawn points that hold a live node or mob at any moment (other players, shared spawn pools)
+local LIVE_POOL = { ore = 0.25, herb = 0.25, pool = 0.35, mob = 0.45 }
+-- the auction house keeps 5% of a sale, so estimated gold an hour is what you'd actually receive
+local AH_CUT = 0.95
+Route.LIVE_POOL, Route.AH_CUT = LIVE_POOL, AH_CUT
 local MASK = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
 local ARROW = "Interface\\Minimap\\MinimapArrow"
 -- route nodes in the source colours: gathering green, fishing blue, mobs red
@@ -123,7 +128,7 @@ local function nodeObjects(itemID)
     for _, n in ipairs(src and src.nodes or {}) do
         if not seen[n[1]] and wanted(n[2], n[3]) then
             seen[n[1]] = true
-            out[#out + 1] = { n[1], n[2], n[3] }
+            out[#out + 1] = { n[1], n[2], n[3], (n[4] and n[4] > 0) and n[4] or nil }
             primary = primary or n[2]
         end
     end
@@ -253,12 +258,12 @@ function Route.Points(itemID, mapID, cap)
         end
         return thin(pts, cap or MAX_POINTS), W, H, "mob"
     end
-    local function add(x, y, name, kind, skill, mine)
+    local function add(x, y, name, kind, skill, mine, chance)
         local X, Y = x * W, y * H
         local k = math.floor(X / MERGE_YD) * 100000 + math.floor(Y / MERGE_YD)
         local g = grid[k]
         if g then if mine then g.mine = true end return end
-        local p = { x = x, y = y, X = X, Y = Y, name = name, kind = kind, skill = skill, mine = mine, key = keyOf(x, y) }
+        local p = { x = x, y = y, X = X, Y = Y, name = name, kind = kind, skill = skill, mine = mine, key = keyOf(x, y), chance = chance }
         grid[k] = p
         pts[#pts + 1] = p
     end
@@ -267,7 +272,8 @@ function Route.Points(itemID, mapID, cap)
         local obj = D.objs[o[1]]
         local packed = obj and obj[4] and obj[4][mapID]
         if packed then
-            for _, p in ipairs(ns.DecodePoints(packed)) do add(p[1], p[2], obj[1], o[2], o[3]) end
+            local chance = o[4] and o[4] / 10000                      -- how often this node gives the item
+            for _, p in ipairs(ns.DecodePoints(packed)) do add(p[1], p[2], obj[1], o[2], o[3], nil, chance) end
         end
     end
     if db().history and #pts > 0 then
@@ -370,15 +376,22 @@ local function histKey(itemID, mapID) return itemID .. ":" .. mapID .. (db().com
 -- node yield. No prices involved: gold an hour is always this times a price.
 function Route.EstItemsPerHour(z)
     if not (z and z.per and z.n) then return nil end
+    -- only part of the spawn points are live at once: live ones sit further apart (spacing / sqrt(live)),
+    -- and fewer of them come back each respawn period
+    local live = LIVE_POOL[z.kind] or 1
+    local spacing = z.per / math.sqrt(live)
+    local cap = z.n * live * 3600 / (db().respawn or 300)
     if z.kind == "mob" then
         -- a mob route: kills an hour (travel plus about 25s a fight, capped by respawns) times the drop chance
         if not z.chance or z.chance <= 0 then return nil end
-        local killsPerHour = math.min(3600 / (z.per * 1.8 / MOUNT_YPS + 25), z.n * 3600 / (db().respawn or 300))
+        local killsPerHour = math.min(3600 / (spacing * 1.8 / MOUNT_YPS + 25), cap)
         z.iph = killsPerHour * z.chance
     else
         -- real paths run ~1.8x the straight line, and a node can't be gathered faster than it respawns
-        local nodesPerHour = math.min(3600 / (z.per * 1.8 / MOUNT_YPS + GATHER_S), z.n * 3600 / (db().respawn or 300))
-        z.iph = nodesPerHour * (z.share or 1) * (YIELD[z.kind] or 1.5)
+        local nodesPerHour = math.min(3600 / (spacing * 1.8 / MOUNT_YPS + GATHER_S), cap)
+        -- the ore or herb itself: a few per node. A rare find (gems, Arcane Crystal): its chance per node
+        local perNode = (z.chance and z.chance < 0.5) and z.chance or (YIELD[z.kind] or 1.5)
+        z.iph = nodesPerHour * (z.share or 1) * perNode
     end
     return z.iph
 end
@@ -391,7 +404,7 @@ function Route.GoldPerHour(itemID, z)
     local price = ns.Prices and (ns.Prices.Estimate and ns.Prices.Estimate(itemID) or ns.Prices.Market(itemID))
     local iph = Route.EstItemsPerHour(z)
     if not (price and iph) then return nil end
-    return iph * price, false
+    return iph * price * AH_CUT, false
 end
 
 -- items of one kind per hour on this route, measured from your own runs (10+ min); nil without history

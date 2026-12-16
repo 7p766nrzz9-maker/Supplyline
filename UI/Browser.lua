@@ -2,6 +2,12 @@
 local _, ns = ...
 local D = ns.Data
 
+-- estimated gold an hour reads as whole gold once it's 1g or more (it's a guess, so copper is noise)
+local function roundEstGph(gph, measured)
+    if measured or not gph or gph < 10000 then return gph end
+    return math.floor(gph / 10000 + 0.5) * 10000
+end
+
 local W, H = 860, 600
 local f                    -- main frame
 local MAP_W, MAP_H = 600, 400  -- the embedded zone map: the biggest thing in the window
@@ -1236,7 +1242,7 @@ function ns.BuildVerdict(card)
         local farmRoute = vd.canRoute and vd.map
         if vd.minutes then
             Rb.hdr:SetText(ns.Accent("Farm in " .. ns.ZoneName(vd.map)))
-            local gphText = vd.gph and ((vd.measured and "" or "~") .. ns.Money(vd.gph) .. "/hr") or ns.Gray("No price")
+            local gphText = vd.gph and ((vd.measured and "" or "~") .. ns.Money(roundEstGph(vd.gph, vd.measured)) .. "/hr") or ns.Gray("No price")
             Rb.big:SetText(gphText .. "  " .. ns.Gray("(" .. ns.MinutesText(vd.minutes) .. " total)"))
             local bits = {}
             if vd.measured then
@@ -1244,12 +1250,16 @@ function ns.BuildVerdict(card)
             elseif vd.zone and vd.zone.kind == "mob" and vd.perUnit then
                 bits[#bits + 1] = string.format("Drop chance: %.1f%%", vd.perUnit * 100)
                 bits[#bits + 1] = vd.spots .. " spawns"
+            elseif vd.isChance and vd.perUnit then
+                bits[#bits + 1] = string.format("Drop chance: %.1f%%", vd.perUnit * 100)
+                bits[#bits + 1] = vd.spots .. " nodes"
             elseif vd.perUnit then
                 bits[#bits + 1] = string.format("Yield: ~%.1f per node", vd.perUnit)
                 bits[#bits + 1] = vd.spots .. " nodes"
             else
                 bits[#bits + 1] = string.format("About %d an hour", math.floor(vd.rate + 0.5))
             end
+            if vd.gph and not vd.measured then bits[#bits + 1] = "est. (5% AH cut)" end
             Rb.small:SetText(ns.Gray(table.concat(bits, "  ·  ")))
         elseif best then
             Rb.hdr:SetText(ns.Accent("Best Way for You"))
@@ -1365,7 +1375,7 @@ local function showItem(itemID)
             local z = zones[i]
             local on = A and A.item == itemID and A.map == z.map
             local bits = { string.format("%d nodes, %d yd apart, %s a lap", z.n, math.floor(z.per + 0.5), R.LapText(z.len)) }
-            if z.gph then bits[#bits + 1] = ns.Prices.Money(z.gph) .. ns.Gray(z.measured and " an hour (your runs)" or " an hour (estimate)") end
+            if z.gph then bits[#bits + 1] = ns.Prices.Money(roundEstGph(z.gph, z.measured)) .. ns.Gray(z.measured and " an hour (your runs)" or " an hour (est., 5% AH cut)") end
             if z.skillN > 0 then bits[#bits + 1] = ns.Color("ffff8040", z.skillN .. " skill-up nodes") end
             local warn = R.ZoneWarn(z.map)
             if warn then bits[#bits + 1] = warn end
