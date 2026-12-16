@@ -2,6 +2,13 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Map-focused route window and POV GPS mode (3.14.36).** The map now takes most of the route window:
+  the "Next" row is gone, and a status pill on the map shows distance to the next node, nodes up and the lap.
+  The gold panel is a 2-line footer (gold per hour, status and estimate; time, best item and earnings), with the
+  full breakdown on hover. A new POV | Map switch, top-right of the map, turns on a heading-up GPS view: the map
+  zooms in around you and turns as you turn, under a fixed arrow, so the route straight ahead always points up.
+  Route lines, node dots and the next-node ring now stay the same crisp size at every zoom, and respawning nodes
+  (an estimate) are smaller and muted. Skip, Reverse and Stop moved under the switch. New `Media/UI/Chevron.tga`.
 - **Header, tabs and panes checked against the reference (3.14.35).** The 48px panoramic HeaderBg.tga header with a
   high-contrast centred Supplyline title, the floating cyan active-tab bar with its TabGlow.tga halo and hover states,
   the matte WindowBg.tga backdrop with 70% cyan pane outlines, and the Profession Title Bar (f.profBar) with its 16x16

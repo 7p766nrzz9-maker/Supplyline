@@ -953,7 +953,7 @@ end
 ----------------------------------------------------------------------------------------------------
 -- route window: small transparent route map
 ----------------------------------------------------------------------------------------------------
-local DEFAULT_HUD_W, DEFAULT_MAP_H = 280, 181
+local DEFAULT_HUD_W, DEFAULT_MAP_H = 280, 260   -- the map takes ~78% of the compact window
 local MIN_HUD_W, MAX_HUD_W = 220, 680
 local MIN_MAP_H, MAX_MAP_H = 100, 520
 local hud
@@ -967,13 +967,21 @@ end
 local function hudMapH() return math.max(MIN_MAP_H, math.min(MAX_MAP_H, db().mapH or DEFAULT_MAP_H)) end
 -- the unified farming dock: a taller header, an inset map, then live yield and shopping-list progress
 local function dockOn() return db().dock and true or false end
+-- POV: the heading-up GPS view (the route turns under a fixed arrow); off = the north-up map
+local function povOn() return db().povMode and true or false end
+local POV_ZOOM = 2.6          -- POV shows the zone ~2.6x closer than a whole-zone view
+local POV_PIVOT_Y = 0.68      -- the POV arrow sits at the map's centre line, 68% of the way down
+-- route markers keep one size on screen at every zoom, in both views
+local DOT_UP, DOT_DOWN, DOT_TARGET = 7, 5, 9      -- a node that's likely up, one respawning (estimate), the next node
+local LINE_W, LINE_BACK = 2, 4                    -- the cyan route line and its dark backing
+local CHEVRON = "Interface\\AddOns\\Supplyline\\Media\\UI\\Chevron"
 local DOCK_HEAD, DOCK_PAD = 46, 12
 local function canvasW() return hudW() - (dockOn() and DOCK_PAD * 2 or 8) end
 -- everything in the window except the map, so the window is exactly map + this tall
 local function hudExtraH()
     if not hud then return 0 end
     if dockOn() then return DOCK_HEAD + (hud.dockBodyH or 200) end
-    return 22 + (hud.infoH or 42) + (hud.money and hud.money:IsShown() and (hud.money:GetHeight() + 8) or 12)
+    return 22 + (hud.infoH or 6) + (hud.money and hud.money:IsShown() and (hud.money:GetHeight() + 4) or 12)
 end
 local function fitHeight()
     if hud and not (hud.grip and hud.grip.sizing) then hud:SetHeight(hudMapH() + hudExtraH()) end
@@ -997,10 +1005,30 @@ local function hudArt(mapID)
         t:SetSize(L.tileWidth * sx, L.tileHeight * sy)
         t:SetPoint("TOPLEFT", hud.inner, "TOPLEFT", ((i - 1) % cols) * L.tileWidth * sx, -math.floor((i - 1) / cols) * L.tileHeight * sy)
         t:SetAlpha(0.55)
+        if t.SetRotation then t:SetRotation(0) end
         t:Show()
     end
     hud.overlays = hud.overlays or {}
     ns.DrawMapOverlays(hud.inner, hud.overlays, mapID, hud.IW, hud.IH, L.layerWidth, L.layerHeight, 0.55, 1)
+    for _, t in ipairs(hud.overlays) do if t.SetRotation then t:SetRotation(0) end end
+end
+
+-- POV: note where each map-art piece sits (its centre, in the map's own pixels), then free it to be turned
+local function povPrepArt()
+    hud.povArt = {}
+    local function take(t, grow)
+        if not t:IsShown() then return end
+        local _, _, _, x, y = t:GetPoint(1)
+        local w, h = t:GetWidth() or 0, t:GetHeight() or 0
+        if not (x and y) then return end
+        hud.povArt[#hud.povArt + 1] = t
+        t._cx, t._cy = x + w / 2, -y + h / 2
+        -- 1px larger so turned tiles meet without hairline gaps
+        if grow then t:SetSize(w + 1, h + 1) end
+        t:ClearAllPoints()
+    end
+    for _, t in ipairs(hud.tiles) do take(t, true) end
+    for _, t in ipairs(hud.overlays or {}) do take(t, false) end
 end
 
 -- the route's area on its map: the box around every node, with a margin (0..1 map units)
@@ -1022,6 +1050,8 @@ local function inRouteArea(A, px, py)
     return px >= x0 - mx and px <= x1 + mx and py >= y0 - my and py <= y1 + my
 end
 
+local povDraw, syncPov    -- defined after hudUpdate
+
 local function hudLayout()
     if not hud then return end
     local CW, MH = canvasW(), hudMapH()
@@ -1031,56 +1061,74 @@ local function hudLayout()
     for _, lb in ipairs(hud.lineBgs or {}) do lb:Hide() end
     for _, d in ipairs(hud.dots) do d:Hide() end
     for _, dr in ipairs(hud.dotRings or {}) do dr:Hide() end
-    if not A then return end
-    local s = 1
+    for _, rm in ipairs(hud.dotRims or {}) do rm:Hide() end
+    if hud.povToggle then hud.povToggle:SetShown(A ~= nil); hud.povToggle:Paint() end
+    if not A then hud.povArt = nil; if syncPov then syncPov() end; return end
+    local pov = povOn()
     hud._box = nil
-    if db().zoom == "near" then
-        s = math.max(1, A.W / VIEW_YD)
-    elseif fitView() and hud._fit then
-        local x0, x1, y0, y1 = routeBox(A)
-        s = math.max(1, math.min(8, 1 / math.max(0.01, x1 - x0), 1 / math.max(0.01, y1 - y0)))
-        hud._box = { (x0 + x1) / 2, (y0 + y1) / 2 }
+    if pov then
+        -- one scale for east-west and north-south (yards stay square when the map turns)
+        local ppy = math.min(CW / A.W, MH / A.H) * POV_ZOOM
+        hud.IW, hud.IH = A.W * ppy, A.H * ppy
+    else
+        local s = 1
+        if db().zoom == "near" then
+            s = math.max(1, A.W / VIEW_YD)
+        elseif fitView() and hud._fit then
+            local x0, x1, y0, y1 = routeBox(A)
+            s = math.max(1, math.min(8, 1 / math.max(0.01, x1 - x0), 1 / math.max(0.01, y1 - y0)))
+            hud._box = { (x0 + x1) / 2, (y0 + y1) / 2 }
+        end
+        hud.IW, hud.IH = CW * s, MH * s
     end
-    hud.IW, hud.IH = CW * s, MH * s
     hud.inner:SetSize(hud.IW, hud.IH)
     hudArt(A.map)
-    local ds = math.max(6, math.min(10, math.floor(math.min(CW, MH) / 28)))
-    local thick = math.max(2, math.min(3, CW / 130))
-    if hud.target then hud.target:SetSize(ds + 5, ds + 5) end
-    if hud.player then hud.player:SetSize(ds + 12, ds + 12) end
-    if hud.guide then hud.guide:SetThickness(thick) end
+    if pov then povPrepArt() else hud.povArt = nil end
+    -- fixed on-screen sizes, whatever the zoom
+    if hud.target then hud.target:SetSize(DOT_TARGET, DOT_TARGET) end
+    if hud.targetRim then hud.targetRim:SetSize(DOT_TARGET + 2, DOT_TARGET + 2) end
+    if hud.pulse then hud.pulse:SetSize(DOT_TARGET + 8, DOT_TARGET + 8) end
+    if hud.player then
+        hud.player:SetTexture(pov and CHEVRON or ARROW)
+        hud.player:SetSize(pov and 20 or 18, pov and 20 or 18)
+        if pov then hud.player:SetRotation(0) end
+    end
+    if hud.guide then hud.guide:SetThickness(1.5) end
     local n = #A.nodes
+    hud.lineBgs = hud.lineBgs or {}
+    hud.dotRings = hud.dotRings or {}
+    hud.dotRims = hud.dotRims or {}
     for i, nd in ipairs(A.nodes) do
         local nx = A.nodes[i % n + 1]
-        hud.lineBgs = hud.lineBgs or {}
         local lb = hud.lineBgs[i]
         if not lb then
             lb = hud.inner:CreateLine(nil, "ARTWORK", nil, -1)
             hud.lineBgs[i] = lb
         end
-        lb:SetThickness(thick + 2)
-        lb:SetColorTexture(0, 0, 0, 0.72)
-        lb:SetStartPoint("TOPLEFT", hud.inner, nd.x * hud.IW, -nd.y * hud.IH)
-        lb:SetEndPoint("TOPLEFT", hud.inner, nx.x * hud.IW, -nx.y * hud.IH)
-        lb:Show()
+        lb:SetThickness(LINE_BACK)
+        lb:SetColorTexture(0, 0, 0, 0.6)
         local l = hud.lines[i]
         if not l then
             l = hud.inner:CreateLine(nil, "ARTWORK", nil, 1)
             hud.lines[i] = l
         end
-        l:SetThickness(thick)
-        l:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
-        l:SetStartPoint("TOPLEFT", hud.inner, nd.x * hud.IW, -nd.y * hud.IH)
-        l:SetEndPoint("TOPLEFT", hud.inner, nx.x * hud.IW, -nx.y * hud.IH)
-        l:Show()
+        l:SetThickness(LINE_W)
+        l:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.9)
         local d = hud.dots[i]
         if not d then
             d = hud.inner:CreateTexture(nil, "OVERLAY")
             d:SetTexture(MASK)
             hud.dots[i] = d
         end
-        -- a ring round a gathered node that brightens as it respawns
-        hud.dotRings = hud.dotRings or {}
+        -- a thin dark rim behind each dot keeps it crisp on bright map art
+        local rm = hud.dotRims[i]
+        if not rm then
+            rm = hud.inner:CreateTexture(nil, "OVERLAY", nil, -1)
+            rm:SetTexture(MASK)
+            rm:SetVertexColor(0.02, 0.03, 0.04, 0.9)
+            hud.dotRims[i] = rm
+        end
+        -- a ring round a gathered node that brightens as it respawns (an estimate)
         local dr = hud.dotRings[i]
         if not dr then
             dr = hud.inner:CreateTexture(nil, "OVERLAY", nil, 1)
@@ -1089,13 +1137,21 @@ local function hudLayout()
         end
         local c = KIND_COLOR[nd.kind] or ns.PIN_COLOR.nodes
         d:SetVertexColor(c[1], c[2], c[3], 1)
-        local sz = nd.mine and (ds + 1) or ds
-        d:SetSize(sz, sz)
-        d:ClearAllPoints()
-        d:SetPoint("CENTER", hud.inner, "TOPLEFT", nd.x * hud.IW, -nd.y * hud.IH)
-        d:Show()
-        dr:ClearAllPoints(); dr:SetPoint("CENTER", d, "CENTER"); dr:SetSize(sz + 6, sz + 6); dr:Hide()
+        d:SetSize(DOT_UP, DOT_UP); rm:SetSize(DOT_UP + 2, DOT_UP + 2)
+        d:ClearAllPoints(); rm:ClearAllPoints(); dr:ClearAllPoints()
+        if not pov then
+            lb:SetStartPoint("TOPLEFT", hud.inner, nd.x * hud.IW, -nd.y * hud.IH)
+            lb:SetEndPoint("TOPLEFT", hud.inner, nx.x * hud.IW, -nx.y * hud.IH)
+            l:SetStartPoint("TOPLEFT", hud.inner, nd.x * hud.IW, -nd.y * hud.IH)
+            l:SetEndPoint("TOPLEFT", hud.inner, nx.x * hud.IW, -nx.y * hud.IH)
+            d:SetPoint("CENTER", hud.inner, "TOPLEFT", nd.x * hud.IW, -nd.y * hud.IH)
+        end
+        lb:Show(); l:Show(); d:Show(); rm:Show()
+        rm:SetPoint("CENTER", d, "CENTER")
+        dr:SetPoint("CENTER", d, "CENTER"); dr:SetSize(DOT_DOWN + 8, DOT_DOWN + 8); dr:Hide()
     end
+    hud._povLast = nil
+    if syncPov then syncPov() end
 end
 
 local function clock(secs)
@@ -1110,50 +1166,71 @@ local function hudUpdate()
     local A = Route.active
     if not A then
         hud.title:SetText("Farming Route")
+        hud.info:SetShown(not dockOn())
         hud.info:SetText(ns.Gray("No route. Open a reagent in /sl and tick Farm here on a zone, or Ctrl+Alt-click an ore or herb in your bags."))
         hud.infoH = math.max(36, math.ceil((hud.info:GetStringHeight() or 28) + 10))
         if hud.money then hud.money:Hide() end
         if hud.nextPill then hud.nextPill:Hide() end
+        if hud.povToggle then hud.povToggle:Hide() end
         if dockOn() and Route.UpdateDock then Route.UpdateDock() end
         fitHeight()
         hud.player:Hide(); hud.target:Hide(); hud.dir:Hide(); hud.guide:Hide()
+        if hud.targetRim then hud.targetRim:Hide() end
         if hud.pulse then hud.pulse:Hide() end
-        if hud.pulseAnim then hud.pulseAnim:Stop() end
         return
     end
     if hud.money then hud.money:Show() end
+    -- the "Next" row is gone: distance, nodes up and the lap live in the pill on the map
+    hud.info:SetText(""); hud.info:Hide(); hud.dir:Hide()
+    if hud.infoH ~= 6 then
+        hud.infoH = 6
+        if hud.money and not dockOn() then
+            hud.money:ClearAllPoints()
+            hud.money:SetPoint("TOPLEFT", hud.canvas, "BOTTOMLEFT", 0, -hud.infoH)
+            hud.money:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
+        end
+    end
+    local pov = povOn()
     local px, py = playerPos(A.map)
     -- fit view: zoom in when you reach the route's area, back out to the zone when you leave it
-    if fitView() then
+    if not pov and fitView() then
         local want = inRouteArea(A, px, py)
         if want ~= hud._fit then hud._fit = want; hudLayout() end
     end
-    hud.inner:ClearAllPoints()
-    if db().zoom == "near" and px then
-        hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", CW / 2 - px * hud.IW, -(MH / 2 - py * hud.IH))
-    elseif hud._box then
-        -- the route's centre in the middle of the map, never showing past the zone's edges
-        local xoff = math.min(0, math.max(CW - hud.IW, CW / 2 - hud._box[1] * hud.IW))
-        local yoff = math.max(0, math.min(hud.IH - MH, hud._box[2] * hud.IH - MH / 2))
-        hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", xoff, yoff)
-    else
-        hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", 0, 0)
+    if not pov then
+        hud.inner:ClearAllPoints()
+        if db().zoom == "near" and px then
+            hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", CW / 2 - px * hud.IW, -(MH / 2 - py * hud.IH))
+        elseif hud._box then
+            -- the route's centre in the middle of the map, never showing past the zone's edges
+            local xoff = math.min(0, math.max(CW - hud.IW, CW / 2 - hud._box[1] * hud.IW))
+            local yoff = math.max(0, math.min(hud.IH - MH, hud._box[2] * hud.IH - MH / 2))
+            hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", xoff, yoff)
+        else
+            hud.inner:SetPoint("TOPLEFT", hud.canvas, "TOPLEFT", 0, 0)
+        end
     end
-    -- recently gathered nodes fade out, with a ring that brightens as they respawn
+    -- nodes likely up: full size; recently gathered: smaller and muted, with a ring that brightens as
+    -- they respawn (an estimate)
     local up = 0
     local curT = now()
     local resp = math.max(1, db().respawn or 300)
     for i, nd in ipairs(A.nodes) do
         local d = hud.dots[i]
         local dr = hud.dotRings and hud.dotRings[i]
+        local rm = hud.dotRims and hud.dotRims[i]
         local isup = isUp(nd)
         if isup then up = up + 1 end
-        if d then d:SetAlpha(isup and 1 or 0.28) end
+        if d then
+            local sz = isup and DOT_UP or DOT_DOWN
+            d:SetSize(sz, sz); d:SetAlpha(isup and 1 or 0.45)
+            if rm then rm:SetSize(sz + 2, sz + 2); rm:SetAlpha(isup and 1 or 0.45) end
+        end
         if dr then
             if not isup and nd.visited then
                 local rem = math.max(0, resp - (curT - nd.visited))
                 local prog = 1 - (rem / resp)
-                dr:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.25 + 0.65 * prog)
+                dr:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.2 + 0.5 * prog)
                 dr:Show()
             else
                 dr:Hide()
@@ -1161,79 +1238,128 @@ local function hudUpdate()
         end
     end
     local f = facing()
-    if px then
-        hud.player:ClearAllPoints()
-        hud.player:SetPoint("CENTER", hud.inner, "TOPLEFT", px * hud.IW, -py * hud.IH)
-        hud.player:SetRotation(f or 0)
-        hud.player:Show()
-    else
-        hud.player:Hide()
-    end
     local tg = A.nodes[A.idx]
-    if px then
-        hud.guide:SetStartPoint("TOPLEFT", hud.inner, px * hud.IW, -py * hud.IH)
-        hud.guide:SetEndPoint("TOPLEFT", hud.inner, tg.x * hud.IW, -tg.y * hud.IH)
-        hud.guide:Show()
+    local tc = KIND_COLOR[tg.kind] or ns.PIN_COLOR.nodes
+    hud.target:SetVertexColor(tc[1], tc[2], tc[3], 1)
+    if pov then
+        povDraw(true)
     else
-        hud.guide:Hide()
+        if px then
+            hud.player:ClearAllPoints()
+            hud.player:SetPoint("CENTER", hud.inner, "TOPLEFT", px * hud.IW, -py * hud.IH)
+            hud.player:SetRotation(f or 0)
+            hud.player:Show()
+            hud.guide:SetStartPoint("TOPLEFT", hud.inner, px * hud.IW, -py * hud.IH)
+            hud.guide:SetEndPoint("TOPLEFT", hud.inner, tg.x * hud.IW, -tg.y * hud.IH)
+            hud.guide:Show()
+        else
+            hud.player:Hide(); hud.guide:Hide()
+        end
+        hud.target:ClearAllPoints()
+        hud.target:SetPoint("CENTER", hud.inner, "TOPLEFT", tg.x * hud.IW, -tg.y * hud.IH)
     end
-    hud.target:ClearAllPoints()
-    hud.target:SetPoint("CENTER", hud.inner, "TOPLEFT", tg.x * hud.IW, -tg.y * hud.IH)
     hud.target:Show()
+    if hud.targetRim then
+        hud.targetRim:ClearAllPoints(); hud.targetRim:SetPoint("CENTER", hud.target, "CENTER"); hud.targetRim:Show()
+    end
     if hud.pulse then
         hud.pulse:ClearAllPoints()
         hud.pulse:SetPoint("CENTER", hud.target, "CENTER")
         hud.pulse:Show()
-        if hud.pulseAnim and not hud.pulseAnim:IsPlaying() then hud.pulseAnim:Play() end
     end
     hud.title:SetText(ns.KeyIcon(ROUTE_SOURCE[A.kind] or "nodes", 13) .. ns.ItemName(A.item) .. (db().combine and " +" or "") .. ns.Gray("  " .. ns.ZoneName(A.map)))
-    local lines = {}
+    -- the status pill, bottom-left of the map
+    local SEP = ns.Gray("  ·  ")
     if px then
         local E, N = (tg.x - px) * A.W, -(tg.y - py) * A.H
-        local yd = math.sqrt(E * E + N * N)
-        if f and math.atan2 then
-            local want = math.atan2(-E, N) - f
-            if not hud._dirAng then hud._dirAng = want end
-            local diff = (want - hud._dirAng + math.pi) % (2 * math.pi) - math.pi
-            hud._dirAng = hud._dirAng + diff * 0.35
-            hud.dir:SetRotation(hud._dirAng)
-            hud.dir:Show()
-        else hud.dir:Hide() end
-        lines[1] = string.format("Next: %s  %s", tg.name or "node", ns.Gold(math.floor(yd + 0.5) .. " yd"))
-        if hud.nextPill then
+        local yd = math.floor(math.sqrt(E * E + N * N) + 0.5)
+        if dockOn() then
             -- compass direction of the next node (north up on the map)
             local deg = (math.deg(math.atan2 and math.atan2(E, N) or 0) + 360) % 360
             local names = { "North", "Northeast", "East", "Southeast", "South", "Southwest", "West", "Northwest" }
             local dirName = names[math.floor((deg + 22.5) / 45) % 8 + 1]
-            hud.nextPill.text:SetText(ns.Accent("→  Next node: " .. math.floor(yd + 0.5) .. " yd") .. ns.Gray("  (" .. dirName .. ")"))
+            hud.nextPill.text:SetText(ns.Accent("→  Next node: " .. yd .. " yd") .. ns.Gray("  (" .. dirName .. ")"))
+        else
+            hud.nextPill.text:SetText(ns.Accent(yd .. " yd") .. SEP .. up .. "/" .. #A.nodes .. " up" .. SEP .. "Lap " .. (A.laps + 1)
+                .. (A.waiting and (SEP .. ns.Gray("Waiting on respawns")) or ""))
         end
     else
-        hud.dir:Hide()
-        lines[1] = ns.Gold("Route is in " .. ns.ZoneName(A.map))
-        if hud.nextPill then hud.nextPill.text:SetText(ns.Gold("Route is in " .. ns.ZoneName(A.map))) end
+        hud.nextPill.text:SetText(ns.Gold("Route is in " .. ns.ZoneName(A.map)))
     end
-    if hud.nextPill then
-        hud.nextPill:SetShown(dockOn())
-        hud.nextPill:SetWidth(math.ceil(hud.nextPill.text:GetStringWidth() or 120) + 24)
-    end
-    if dockOn() then hud.dir:Hide() end
-    if A.waiting then lines[1] = (lines[1] or "") .. ns.Gray("  (waiting on estimated respawns)") end
-    lines[2] = ns.Gray(string.format("%d of %d %s likely up  -  lap %d", up, #A.nodes, A.kind == "mob" and "spawns" or "nodes", A.laps + 1))
-    hud.info:SetText(dockOn() and "" or table.concat(lines, "\n"))
-    local infoH = math.max(40, math.ceil((hud.info:GetStringHeight() or 28) + 12))
-    if hud.infoH ~= infoH then
-        hud.infoH = infoH
-        if hud.money and not dockOn() then
-            hud.money:ClearAllPoints()
-            hud.money:SetPoint("TOPLEFT", hud.canvas, "BOTTOMLEFT", 0, -infoH)
-            hud.money:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
-        end
-    end
+    hud.nextPill:Show()
+    hud.nextPill:SetWidth(math.ceil(hud.nextPill.text:GetStringWidth() or 120) + 24)
+    if hud.povToggle and not hud.povToggle:IsShown() then hud.povToggle:Show(); hud.povToggle:Paint() end
     local t = now()
     if t - (hud.lastMoney or 0) >= 1 then
         hud.lastMoney = t
         Route.UpdateMoney()
     end
+end
+
+-- POV (heading-up GPS): the route and map turn about you, so straight ahead is always up. You stay at
+-- a fixed arrow low in the map. Runs every frame only while the window shows, POV is on and a route runs.
+function povDraw(force)
+    local A = hud and Route.active
+    if not (A and hud.povArt and hud:IsShown()) then return end
+    local CW, MH = canvasW(), hudMapH()
+    local px, py = playerPos(A.map)
+    local tg = A.nodes[A.idx]
+    local f = facing()
+    if not px then
+        -- not in the route's zone: centre on the route, north up
+        local x0, x1, y0, y1 = routeBox(A)
+        px, py, f = (x0 + x1) / 2, (y0 + y1) / 2, 0
+    elseif not f then
+        -- no facing (some instances): turn so the next node is straight ahead
+        local E, N = (tg.x - px) * A.W, -(tg.y - py) * A.H
+        f = (math.atan2 and math.atan2(-E, N)) or 0
+    end
+    local L = hud._povLast
+    if not force and L and L[4] == CW and L[5] == MH and math.abs(L[1] - f) < 0.002
+        and math.abs(L[2] - px) < 0.00002 and math.abs(L[3] - py) < 0.00002 then return end
+    hud._povLast = { f, px, py, CW, MH }
+    local c, sn = math.cos(f), math.sin(f)
+    local ox, oy = CW / 2, MH * POV_PIVOT_Y
+    local IW, IH, cv = hud.IW, hud.IH, hud.canvas
+    local pX, pY = px * IW, py * IH
+    -- map pixels (y down) to the turned view: what's ahead of you ends up above the arrow
+    local function S(x, y)
+        local dx, dy = x - pX, y - pY
+        return ox + dx * c - dy * sn, oy + dx * sn + dy * c
+    end
+    for _, t in ipairs(hud.povArt) do
+        local x, y = S(t._cx, t._cy)
+        t:SetPoint("CENTER", cv, "TOPLEFT", x, -y)
+        t:SetRotation(-f)
+    end
+    local n = #A.nodes
+    local sx, sy = {}, {}
+    for i, nd in ipairs(A.nodes) do sx[i], sy[i] = S(nd.x * IW, nd.y * IH) end
+    for i = 1, n do
+        local j = i % n + 1
+        local l, lb, d = hud.lines[i], hud.lineBgs[i], hud.dots[i]
+        if lb then lb:SetStartPoint("TOPLEFT", cv, sx[i], -sy[i]); lb:SetEndPoint("TOPLEFT", cv, sx[j], -sy[j]) end
+        if l then l:SetStartPoint("TOPLEFT", cv, sx[i], -sy[i]); l:SetEndPoint("TOPLEFT", cv, sx[j], -sy[j]) end
+        if d then d:SetPoint("CENTER", cv, "TOPLEFT", sx[i], -sy[i]) end
+    end
+    local ti = A.idx
+    hud.target:ClearAllPoints()
+    hud.target:SetPoint("CENTER", cv, "TOPLEFT", sx[ti], -sy[ti])
+    hud.player:ClearAllPoints()
+    hud.player:SetPoint("CENTER", cv, "TOPLEFT", ox, -oy)
+    hud.player:SetRotation(0)
+    hud.player:Show()
+    hud.guide:SetStartPoint("TOPLEFT", cv, ox, -oy)
+    hud.guide:SetEndPoint("TOPLEFT", cv, sx[ti], -sy[ti])
+    hud.guide:Show()
+end
+
+-- the per-frame POV driver: on only while it has something to turn; never left running idle
+function syncPov()
+    if not (hud and hud.povDrv) then return end
+    local on = hud:IsShown() and povOn() and Route.active ~= nil
+    hud.povDrv:SetScript("OnUpdate", on and function() povDraw(false) end or nil)
+    if not on then hud._povLast = nil end
 end
 
 local function routeEstGph(A)
@@ -1244,7 +1370,18 @@ local function routeEstGph(A)
     return nil
 end
 
--- the gold panel: gold per hour first and large, then this session, the best items, where prices come from, goals
+-- fill a one-line FontString from parts, most important first, dropping parts from the end until it
+-- fits: a line is never cut off with "..."
+local function fitLine(fs, parts, room, sep)
+    local n = #parts
+    while n >= 1 do
+        fs:SetText(table.concat(parts, sep, 1, n))
+        if n == 1 or (fs:GetStringWidth() or 0) <= room then return end
+        n = n - 1
+    end
+end
+
+-- the gold panel: a 2-line footer under the map; hover it for the full breakdown
 function Route.UpdateMoney()
     if not (hud and hud:IsShown() and hud.money) then return end
     if dockOn() then return Route.UpdateDock() end
@@ -1268,54 +1405,58 @@ function Route.UpdateMoney()
         table.sort(rows, function(a, b) return a.v > b.v end)
     end
     local estGph = routeEstGph(A)
+    local estTxt = (estGph and estGph > 0) and ("Est. " .. Money(estGph)) or nil
+    local SEP = ns.Gray("  ·  ")
+    -- line 1: gold per hour, then how settled it is, then the estimate
+    local l1 = {}
     if secs >= 60 and value > 0 then
-        m.gph:SetText(Money(value * 3600 / secs) .. ns.Gray("  per hour"))
-        local estTxt = (estGph and estGph > 0) and ("Est. " .. Money(estGph)) or ""
-        if secs < 600 then
-            m.note:SetText(ns.Gray(estTxt ~= "" and ("Settling · " .. estTxt) or "Settling"))
-        else
-            m.note:SetText(estTxt ~= "" and ns.Gray(estTxt) or "")
-        end
-    elseif estGph and estGph > 0 then
-        m.gph:SetText("~" .. Money(estGph) .. ns.Gray("  per hour est."))
-        m.note:SetText(ns.Gray(secs < 60 and "Live in 1m" or "No loot yet"))
+        l1[1] = ns.Accent(Money(value * 3600 / secs) .. "/hr")
+        if secs < 600 then l1[#l1 + 1] = ns.Gray("Settling") end
+        if estTxt then l1[#l1 + 1] = ns.Gray(estTxt) end
+    elseif estTxt then
+        l1[1] = ns.Accent("~" .. Money(estGph) .. "/hr")
+        l1[2] = ns.Gray("Estimate")
+        l1[3] = ns.Gray(secs < 60 and "Live in 1m" or "No loot yet")
     else
-        m.gph:SetText(ns.Gray("--") .. ns.Gray("  per hour"))
-        m.note:SetText(ns.Gray(secs < 60 and "after 1 min" or "no AH price"))
+        l1[1] = ns.Gray("--/hr")
+        l1[2] = ns.Gray(secs < 60 and "After 1 min" or "No AH price")
     end
-    m.session:SetText(string.format("%s   %s   %s",
-        ns.Gray("This run ") .. clock(secs),
-        ns.Gray("Items ") .. items,
-        ns.Gray("Earned ") .. (value > 0 and Money(value) or "0")))
-    local lines = {}
-    for i = 1, math.min(3, #rows) do
+    -- line 2: this run's time, the best item so far, what it's all worth
+    local top = rows[1]
+    local l2 = { clock(secs) }
+    l2[#l2 + 1] = top and (top.n .. "x " .. ns.ItemName(top.id)) or ns.Gray("No loot yet")
+    l2[#l2 + 1] = value > 0 and Money(value) or ns.Gray("0")
+    local room = math.max(60, (m:GetWidth() or hudW()) - 22)     -- clear of the resize grip
+    fitLine(m.line1, l1, room, SEP)
+    fitLine(m.line2, l2, room, SEP)
+    m:SetHeight(44)
+    -- everything else waits in the hover tooltip
+    local tip = {}
+    tip[#tip + 1] = { ns.Gray("This run ") .. clock(secs) .. ns.Gray("   Items ") .. items .. ns.Gray("   Earned ") .. (value > 0 and Money(value) or "0") }
+    if estTxt then
+        local live = (Route.LIVE_POOL and Route.LIVE_POOL[A.kind]) or 0.25
+        tip[#tip + 1] = { ns.Gray(string.format("Estimate assumes ~%d%% of spots are up, solo farming, and a 5%% AH cut.", math.floor(live * 100 + 0.5))) }
+    end
+    for i = 1, math.min(5, #rows) do
         local r = rows[i]
-        lines[#lines + 1] = string.format("|T%s:14:14|t %d x %s  %s", ns.ItemIcon(r.id), r.n, ns.ItemName(r.id),
-            r.v > 0 and ns.Gray(Money(r.v)) or ns.Gray("No price"))
+        tip[#tip + 1] = { string.format("|T%s:14:14|t %d x %s", ns.ItemIcon(r.id), r.n, ns.ItemName(r.id)), r.v > 0 and Money(r.v) or ns.Gray("No price") }
     end
-    if #rows > 3 then lines[#lines + 1] = ns.Gray(string.format("+ %d more item%s", #rows - 3, #rows - 3 == 1 and "" or "s")) end
-    m.items:SetText(table.concat(lines, "\n"))
-    -- where the price of the main item comes from, and how fresh it is
-    local A = Route.active
+    if #rows > 5 then tip[#tip + 1] = { ns.Gray(string.format("+ %d more item%s", #rows - 5, #rows - 5 == 1 and "" or "s")) } end
     local _, from = ns.Prices.Get(A and A.item)
     local age = from == "your scan" and ns.Prices.AgeText(A.item)
-    m.src:SetText(ns.Gray("Prices: ") .. (from and ns.Accent(from) or ns.Gray("None yet - visit the auction house")) ..
-        (age and ns.Gray("  " .. age) or "") .. (priced and "" or ns.Gray("  (some items unpriced)")))
-    local g = {}
-    for _, goal in ipairs(Route.Goals()) do
-        local t = string.format("%s  %d / %d", ns.ItemName(goal.id), math.min(goal.have, goal.need), goal.need)
-        g[#g + 1] = goal.have >= goal.need and ns.Green(t .. "  done") or t
-        if #g >= 3 then break end
+    tip[#tip + 1] = { ns.Gray("Prices: ") .. (from and ns.Accent(from) or ns.Gray("None yet - visit the auction house")) ..
+        (age and ns.Gray("  " .. age) or "") .. (priced and "" or ns.Gray("  (some items unpriced)")) }
+    local goals = Route.Goals()
+    if #goals > 0 then
+        tip[#tip + 1] = { ns.Gray("Shopping list") }
+        for i = 1, math.min(5, #goals) do
+            local g = goals[i]
+            local t = string.format("%s  %d / %d", ns.ItemName(g.id), math.min(g.have, g.need), g.need)
+            tip[#tip + 1] = { g.have >= g.need and ns.Green(t .. "  Done") or t }
+        end
     end
-    m.goals:SetText(#g > 0 and (ns.Gray("Shopping list\n") .. table.concat(g, "\n")) or "")
-    -- size the window to what it shows
-    local h = 6
-    for _, fs in ipairs({ m.gph, m.session, m.items, m.src, m.goals }) do
-        local t = fs:GetText()
-        if t and t ~= "" then h = h + fs:GetStringHeight() + 5 end
-    end
-    m:SetHeight(h)
-    if m.spark and not dockOn() then m.spark:SetValues(S and S.gphHist) end
+    m.tip = tip
+    if m.tipOpen then m:ShowTip() end
     fitHeight()
 end
 
@@ -1434,6 +1575,7 @@ local function applyHudLook()
     end
     local locked = db().locked and true or false
     hud:EnableMouse(not locked)
+    if hud.money then hud.money:EnableMouse(not locked) end
     if hud.grip then hud.grip:SetShown(not locked) end
     if hud.lock then
         hud.lock.t:SetTexture(locked and "Interface\\AddOns\\Supplyline\\Media\\UI\\LockClosed" or "Interface\\AddOns\\Supplyline\\Media\\UI\\LockOpen")
@@ -1794,25 +1936,22 @@ local function buildHUD()
     local top = CreateFrame("Frame", nil, hud.inner)
     top:SetAllPoints(hud.inner); top:SetFrameLevel(hud.inner:GetFrameLevel() + 5)
     hud.guide = top:CreateLine(nil, "ARTWORK")
-    hud.guide:SetThickness(2); hud.guide:SetColorTexture(1, 1, 1, 0.9); hud.guide:Hide()
+    hud.guide:SetThickness(1.5); hud.guide:SetColorTexture(1, 1, 1, 0.85); hud.guide:Hide()
+    -- the next node: a crisp cyan ring (no scaling animation, so it stays sharp) round a larger dot
     hud.pulse = top:CreateTexture(nil, "OVERLAY", nil, 1)
     hud.pulse:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\PulseRing")
-    hud.pulse:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
-    hud.pulse:SetSize(14, 14); hud.pulse:Hide()
-    if hud.pulse.CreateAnimationGroup then
-        local pag = hud.pulse:CreateAnimationGroup()
-        pag:SetLooping("REPEAT")
-        local sc = pag:CreateAnimation("Scale"); sc:SetScaleFrom(0.8, 0.8); sc:SetScaleTo(2.3, 2.3); sc:SetDuration(1.3); sc:SetSmoothing("OUT")
-        local al = pag:CreateAnimation("Alpha"); al:SetFromAlpha(0.85); al:SetToAlpha(0); al:SetDuration(1.3); al:SetSmoothing("OUT")
-        hud.pulseAnim = pag
-    end
-    hud.target = top:CreateTexture(nil, "OVERLAY", nil, 2)
-    hud.target:SetTexture(MASK); hud.target:SetVertexColor(1, 1, 1, 1); hud.target:SetSize(11, 11)
+    hud.pulse:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
+    hud.pulse:SetSize(DOT_TARGET + 8, DOT_TARGET + 8); hud.pulse:Hide()
+    hud.targetRim = top:CreateTexture(nil, "OVERLAY", nil, 2)
+    hud.targetRim:SetTexture(MASK); hud.targetRim:SetVertexColor(0.02, 0.03, 0.04, 0.9)
+    hud.targetRim:SetSize(DOT_TARGET + 2, DOT_TARGET + 2); hud.targetRim:Hide()
+    hud.target = top:CreateTexture(nil, "OVERLAY", nil, 3)
+    hud.target:SetTexture(MASK); hud.target:SetVertexColor(1, 1, 1, 1); hud.target:SetSize(DOT_TARGET, DOT_TARGET)
     hud.player = top:CreateTexture(nil, "OVERLAY", nil, 7)
     hud.player:SetTexture(ARROW); hud.player:SetSize(18, 18)
 
     local act = CreateFrame("Frame", nil, canvas, "BackdropTemplate")
-    act:SetSize(150, 24); act:SetPoint("BOTTOMRIGHT", canvas, "BOTTOMRIGHT", -4, 4)
+    act:SetSize(150, 24); act:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -6, -30)
     act:SetFrameLevel(top:GetFrameLevel() + 10)
     ns.SkinFrame(act, { 0.03, 0.03, 0.04, 0.9 }, ns.T.border)
     local bSkip = ns.FlatButton(act, "Skip", 38, 16, function() Route.Advance() end)
@@ -1825,6 +1964,65 @@ local function buildHUD()
     act:SetWidth(4 + bSkip:GetWidth() + bRev:GetWidth() + bStop:GetWidth() + 6)
     act:SetAlpha(0); act:Hide()
     hud.actions = act
+
+    -- POV | Map: a two-part pill, top-right of the map. The active part is solid cyan with dark text.
+    local A0 = ns.T.accent
+    local tg = CreateFrame("Frame", nil, canvas)
+    tg:SetHeight(18); tg:SetPoint("TOPRIGHT", canvas, "TOPRIGHT", -6, -6)
+    tg:SetFrameLevel(top:GetFrameLevel() + 10)
+    tg.bg = ns.Pill(tg, "fill", "BACKGROUND"):Follow(tg, 0, 0)
+    tg.bg:SetColor(0.02, 0.03, 0.04, 0.88)
+    tg.segs = {}
+    local function seg(key, label, tipHead, tipBody)
+        local b = CreateFrame("Button", nil, tg)
+        b.key = key
+        b.t = b:CreateFontString(nil, "OVERLAY"); b.t:SetFontObject(ns.fontMicro or ns.font); b.t:SetPoint("CENTER", 0, 0)
+        b.t:SetText(label)
+        b:SetSize(math.ceil(b.t:GetStringWidth() or 24) + 14, 14)
+        b.fill = ns.Pill(b, "fill", "BACKGROUND", 1):Follow(b, 0, 0)
+        b.fill:SetColor(A0[1], A0[2], A0[3], 1)
+        b:SetScript("OnClick", function()
+            local want = key == "pov"
+            if povOn() ~= want then
+                db().povMode = want
+                ns.PlayUISound("tab")
+                hud._fit = nil
+                hudLayout(); hudUpdate()
+            end
+        end)
+        b:SetScript("OnEnter", function(self)
+            ns.HoverSound()
+            self.hover = true; tg:Paint()
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:AddLine(tipHead)
+            GameTooltip:AddLine(tipBody, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function(self) self.hover = nil; tg:Paint(); GameTooltip:Hide() end)
+        tg.segs[#tg.segs + 1] = b
+        return b
+    end
+    local sPov = seg("pov", "POV", "POV (GPS view)", "Heading-up: the map turns as you turn, so the route straight ahead always points up from your arrow. Steer by the map without watching your character.")
+    local sMap = seg("map", "Map", "Map view", "North up: the whole route on the zone map. Gear > View picks how close it shows.")
+    sPov:SetPoint("LEFT", tg, "LEFT", 2, 0)
+    sMap:SetPoint("LEFT", sPov, "RIGHT", 0, 0)
+    tg:SetWidth(2 + sPov:GetWidth() + sMap:GetWidth() + 2)
+    function tg:Paint()
+        local pov = povOn()
+        for _, b in ipairs(self.segs) do
+            local on = (b.key == "pov") == pov
+            b.fill:SetShown(on)
+            if on then b.t:SetTextColor(0.02, 0.05, 0.07, 1)
+            elseif b.hover then b.t:SetTextColor(0.90, 0.95, 0.99, 1)
+            else b.t:SetTextColor(0.60, 0.64, 0.70, 1) end
+        end
+    end
+    tg:Paint(); tg:Hide()
+    hud.povToggle = tg
+    -- runs only while POV is on, the window shows and a route runs (see syncPov)
+    hud.povDrv = CreateFrame("Frame", nil, hud)
+    hud:HookScript("OnShow", function() hud._povLast = nil; syncPov() end)
+    hud:HookScript("OnHide", function() syncPov() end)
     hud:HookScript("OnEnter", function() if Route.active and not db().locked then act:Show(); act:SetAlpha(1) end end)
     hud:HookScript("OnLeave", function()
         C_Timer.After(0.15, function()
@@ -1841,7 +2039,7 @@ local function buildHUD()
     hud.info:SetSpacing(2)
 
     local m = CreateFrame("Frame", nil, hud)
-    m:SetPoint("TOPLEFT", canvas, "BOTTOMLEFT", 0, -42)
+    m:SetPoint("TOPLEFT", canvas, "BOTTOMLEFT", 0, -6)
     m:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
     m:SetHeight(80)
     hud.money = m
@@ -1861,6 +2059,33 @@ local function buildHUD()
     m.items = fs();    m.items:SetPoint("TOPLEFT", m.session, "BOTTOMLEFT", 0, -5); m.items:SetPoint("RIGHT", m, "RIGHT", -4, 0)
     m.src = fs();      m.src:SetPoint("TOPLEFT", m.items, "BOTTOMLEFT", 0, -5); m.src:SetPoint("RIGHT", m, "RIGHT", -4, 0)
     m.goals = fs();    m.goals:SetPoint("TOPLEFT", m.src, "BOTTOMLEFT", 0, -5); m.goals:SetPoint("RIGHT", m, "RIGHT", -4, 0)
+    -- the compact footer shows just two tight lines; the older panel parts stay hidden
+    for _, p in ipairs({ m.note, m.spark, m.gph, m.session, m.items, m.src, m.goals }) do p:Hide() end
+    local function line()
+        local f = m:CreateFontString(nil, "OVERLAY"); f:SetFontObject(ns.font)
+        f:SetJustifyH("LEFT"); f:SetWordWrap(false)      -- no width, so it is never cut off with "..."
+        return f
+    end
+    m.line1 = line(); m.line1:SetPoint("TOPLEFT", 4, -8)
+    m.line2 = line(); m.line2:SetPoint("TOPLEFT", m.line1, "BOTTOMLEFT", 0, -5)
+    m:SetHeight(44)
+    -- hover: the full breakdown (this run, items, price source, shopping list)
+    function m:ShowTip()
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine("This Route's Gold")
+        for _, r in ipairs(self.tip or {}) do
+            if r[2] then GameTooltip:AddDoubleLine(r[1], r[2], 1, 1, 1, 1, 1, 1) else GameTooltip:AddLine(r[1], 1, 1, 1, true) end
+        end
+        GameTooltip:Show()
+    end
+    m:EnableMouse(true)
+    m:SetScript("OnEnter", function(self) self.tipOpen = true; if not dockOn() then self:ShowTip() end end)
+    m:SetScript("OnLeave", function(self) self.tipOpen = nil; GameTooltip:Hide() end)
+    -- the footer still moves the window when dragged
+    m:RegisterForDrag("LeftButton")
+    m:SetScript("OnDragStart", function() if not db().locked then hud:StartMoving() end end)
+    m:SetScript("OnDragStop", function() hud:StopMovingOrSizing(); ns.SavePoint(hud, "route") end)
 
     local function updateResizeBounds()
         local extraH = hudExtraH()
@@ -1960,7 +2185,7 @@ local function buildHUD()
     -- live yield: built inside hud.money; the compact parts of hud.money hide while the dock is on
     local y = hud.money
     d.yield = y
-    y.compactParts = { y.div, y.note, y.spark, y.gph, y.session, y.items, y.src, y.goals }
+    y.compactParts = { y.div, y.line1, y.line2 }
     d.yLabel = micro(y); d.yLabel:SetPoint("TOPLEFT", 0, 0)
     d.yLabel:SetText(ns.Gray("Live Yield  ·  Gold per Hour"))
     d.delta = CreateFrame("Frame", nil, y)
@@ -2097,16 +2322,15 @@ function Route.ApplyDock()
     end
     hud:SetWidth(hudW())
     d:SetShown(on); d.mapFrame:SetShown(on)
-    -- Skip / Reverse / Stop: bottom-right of the map normally; top-right in the dock (the next-node pill is bottom-left)
+    -- Skip / Reverse / Stop: top-right of the map, under the POV | Map switch (the status pill is bottom-left)
     if hud.actions then
         hud.actions:ClearAllPoints()
-        if on then hud.actions:SetPoint("TOPRIGHT", hud.canvas, "TOPRIGHT", -6, -6)
-        else hud.actions:SetPoint("BOTTOMRIGHT", hud.canvas, "BOTTOMRIGHT", -4, 4) end
+        hud.actions:SetPoint("TOPRIGHT", hud.canvas, "TOPRIGHT", -6, -30)
     end
     for _, p in ipairs(d.headParts) do p:SetShown(on) end
     hud.title:SetShown(not on)
     if hud.logo then hud.logo:SetShown(not on) end
-    hud.info:SetShown(not on)
+    hud.info:SetShown(not on and not Route.active)
     if on then hud.dir:Hide() end
     hud.money:SetShown(Route.active ~= nil)
     for _, p in ipairs(hud.money.compactParts or {}) do p:SetShown(not on) end
@@ -2114,10 +2338,10 @@ function Route.ApplyDock()
     if not on then
         d.spark:Hide()
         hud.money:ClearAllPoints()
-        hud.money:SetPoint("TOPLEFT", hud.canvas, "BOTTOMLEFT", 0, -(hud.infoH or 42))
+        hud.money:SetPoint("TOPLEFT", hud.canvas, "BOTTOMLEFT", 0, -(Route.active and 6 or (hud.infoH or 42)))
         hud.money:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
     end
-    if hud.nextPill then hud.nextPill:SetShown(on and Route.active ~= nil) end
+    if hud.nextPill then hud.nextPill:SetShown(Route.active ~= nil) end
     -- header buttons: vertically centred in the taller header
     if hud.closeBtn then
         hud.closeBtn:ClearAllPoints()
@@ -2440,6 +2664,11 @@ ns.On("LOGIN", function()
     if not db().fitViewSet then
         db().fitViewSet = true
         if db().zoom == nil or db().zoom == "zone" then db().zoom = "route" end
+    end
+    -- once (3.14.36): the "Next" row and tall gold panel are gone, so the map takes their room
+    if not db().hudV2 then
+        db().hudV2 = true
+        if db().mapH then db().mapH = math.min(MAX_MAP_H, db().mapH + 70) end
     end
     local a = db().active
     if a and a[1] then Route.Start(a[1], a[2], true) end
