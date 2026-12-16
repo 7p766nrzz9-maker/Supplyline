@@ -36,6 +36,8 @@ local ROW_H = 18
 -- it did under the old 36px header
 local HEADER_H = 48
 local PANE_TOP = -116          -- top of the list, map and details panes
+local PROF_BAR_H = 52          -- the profession header; the list moves down by the part below the search row (26px)
+local PROF_BAR_DROP = PROF_BAR_H - 26
 local PANE_EDGE = { 0, 0.81, 1, 0.70 }   -- pane outlines: #00CFFF at 70%
 local state ={ mode = "home", search = "", prof = nil, selected = nil, zone = nil, hereOnly = false }
 ns.BrowserState = state
@@ -109,6 +111,17 @@ local function listVisible()
     return math.max(1, math.min(MAX_ROWS, math.floor((h - 14) / ROW_H)))
 end
 
+-- the list's top: lower while the profession header shows. Returns true when it moved (redraw needed).
+local function placeListTop(barShown)
+    local top = barShown and (PANE_TOP - PROF_BAR_DROP) or PANE_TOP
+    if list.boxTop == top or not list.box then return false end
+    list.boxTop = top
+    list.box:ClearAllPoints()
+    list.box:SetPoint("TOPLEFT", 10, top)
+    list.box:SetPoint("BOTTOMLEFT", 10, 10)
+    return true
+end
+
 function list:Refresh()
     -- nothing picked yet: show the profession cards instead of rows
     local isPicker = picker and not state.prof and state.search == "" and #self.data > 0
@@ -121,6 +134,7 @@ function list:Refresh()
             picker:Render(self.data)
             if f and f.profBar then f.profBar:Hide() end
             if f and f.crumb then f.crumb:Show(); f.crumb:SetText(ns.Gray("Pick a profession")) end
+            if placeListTop(false) then C_Timer.After(0, function() list:Refresh() end) end
             return
         end
     end
@@ -171,8 +185,8 @@ function list:Refresh()
     end
     local shown = 0
     for _, e in ipairs(self.data) do if not e.header and not e.back and not e.prof and not e.rankGroup then shown = shown + 1 end end
-    -- inside a profession (Reagents or Recipes) the profession bar replaces the crumb in the same row,
-    -- so the list never moves and there's no gap either way
+    -- inside a profession (Reagents or Recipes) the profession header replaces the crumb; it's taller, so the
+    -- list moves down while it shows
     local info = ns.PROF[state.prof]
     local showBar = (info and (state.mode == "reagents" or state.mode == "recipes")) and true or false
     for i, b in ipairs(f.facTabs or {}) do
@@ -183,6 +197,15 @@ function list:Refresh()
     end
     if f.profBar then
         f.profBar:SetShown(showBar)
+        -- the taller profession header pushes the list down while it shows
+        if not list.reanchoring and placeListTop(showBar) then
+            -- redraw once with the new height (now, and next frame once the size has settled)
+            list.reanchoring = true
+            list:Refresh()
+            list.reanchoring = nil
+            C_Timer.After(0, function() list:Refresh() end)
+            return
+        end
         f.crumb:SetShown(not showBar)
         if showBar then f.profBar:SetProfession(info, shown, state.mode == "recipes" and "recipes" or "reagents") end
     end
@@ -2045,14 +2068,14 @@ local function build()
     -- Recipes). Back button, the profession's name and how many it has, its faction trainer buttons on the right.
     local profBar = CreateFrame("Frame", nil, f)
     profBar:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -82)
-    profBar:SetSize(LIST_W, 26)
+    profBar:SetSize(LIST_W, PROF_BAR_H)
     profBar:Hide()
     -- a dark pill with a crisp cyan edge, so the open profession reads as the page's header
     profBar.bg = ns.BorderPill(profBar, "BACKGROUND", 0):Follow(profBar)
     profBar.bg:SetFill(0.05, 0.07, 0.09, 0.96)
     profBar.bg:SetEdge(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.6)
     local back = CreateFrame("Button", nil, profBar)
-    back:SetSize(20, 20); back:SetPoint("LEFT", 3, 0)
+    back:SetSize(26, 26); back:SetPoint("LEFT", 8, 0)
     back.ring = ns.Pill(back, "fill", "BORDER", 0):Follow(back, 0, 0)
     back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.16)
     back.arrow = back:CreateTexture(nil, "ARTWORK")
@@ -2078,48 +2101,36 @@ local function build()
     profBar.iconRing = profBar:CreateTexture(nil, "BORDER")
     profBar.iconRing:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
     profBar.iconRing:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
-    profBar.iconRing:SetSize(22, 22); profBar.iconRing:SetPoint("LEFT", back, "RIGHT", 5, 0)
+    profBar.iconRing:SetSize(40, 40); profBar.iconRing:SetPoint("LEFT", back, "RIGHT", 7, 0)
     profBar.icon = profBar:CreateTexture(nil, "ARTWORK")
-    profBar.icon:SetSize(20, 20); profBar.icon:SetPoint("CENTER", profBar.iconRing, "CENTER")
+    profBar.icon:SetSize(36, 36); profBar.icon:SetPoint("CENTER", profBar.iconRing, "CENTER")
     local mk = profBar.CreateMaskTexture and profBar:CreateMaskTexture()
     if mk then
         mk:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         mk:SetAllPoints(profBar.icon)
         profBar.icon:AddMaskTexture(mk)
     end
-    profBar.name = Text(profBar, true); profBar.name:SetPoint("LEFT", profBar.iconRing, "RIGHT", 7, 0); profBar.name:SetWordWrap(false)
-    profBar.sub = Text(profBar); profBar.sub:SetPoint("LEFT", profBar.name, "RIGHT", 7, -1); profBar.sub:SetWordWrap(false)
-    profBar.nameFont, profBar.subFont = ns.fontTitle or profBar.name:GetFontObject(), ns.fontMicro or profBar.sub:GetFontObject()
-    -- name (large title font, in the profession's colour) and its count. The name keeps its size: when a long
-    -- name ("Leatherworking", "Blacksmithing") leaves no room, the count shortens to the number, then steps
-    -- aside (hover the bar to see it).
-    -- Nothing is ever cut off with "...": only a name too wide on its own steps down a font size.
+    -- two lines: the name (large title font, in the profession's colour), and its count underneath
+    profBar.name = Text(profBar, true); profBar.name:SetPoint("BOTTOMLEFT", profBar.iconRing, "RIGHT", 9, 1); profBar.name:SetWordWrap(false)
+    profBar.sub = Text(profBar); profBar.sub:SetPoint("TOPLEFT", profBar.iconRing, "RIGHT", 10, -3); profBar.sub:SetWordWrap(false)
+    profBar.nameFont, profBar.subFont = ns.fontTitle or profBar.name:GetFontObject(), ns.font
+    -- Long names ("Leatherworking", "Blacksmithing") are never cut off with "...": a name too wide for the
+    -- title font steps down a size.
     function profBar:SetProfession(info, shown, what)
         local function width(fs) return math.ceil(fs:GetStringWidth() or 0) + 1 end
-        -- room from the name's start (back 3+20, gap 5, icon 22, gap 7) to the faction buttons (the last 28 + 22px),
-        -- with 6px of air
-        local room = LIST_W - (3 + 20 + 5 + 22 + 7) - (28 + 22) - 6
+        -- room from the name's start (back 8+26, gap 7, icon 40, gap 9) to the stacked faction buttons
+        -- (the last 8 + 22px), with 6px of air
+        local room = LIST_W - (8 + 26 + 7 + 40 + 9) - (8 + 22) - 6
         self.icon:SetTexture(info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
         self.name:SetFontObject(self.nameFont); self.sub:SetFontObject(self.subFont)
         self.name:SetText(ns.Color(info.color, info.name))
         self.sub:SetText(ns.Gray(shown .. " " .. what))
-        local nw, sw = width(self.name), width(self.sub)
+        local nw = width(self.name)
         if nw > room then self.name:SetFontObject(ns.fontBig or ns.font); nw = width(self.name) end
         if nw > room then self.name:SetFontObject(ns.font); nw = width(self.name) end
-        -- the count: "125 reagents", or just "125" when that's all that fits, or on hover
-        if nw + 7 + sw > room then self.sub:SetText(ns.Gray(tostring(shown))); sw = width(self.sub) end
-        self.sub:SetShown(nw + 7 + sw <= room)
-        self.name:SetWidth(nw); self.sub:SetWidth(sw)
-        self.tipText = info.name .. ":  " .. shown .. " " .. what
+        self.sub:Show()
+        self.name:SetWidth(nw); self.sub:SetWidth(width(self.sub))
     end
-    profBar:EnableMouse(true)
-    profBar:SetScript("OnEnter", function(self)
-        if not self.tipText then return end
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:AddLine(self.tipText)
-        GameTooltip:Show()
-    end)
-    profBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.profBar = profBar
 
     -- trainers and vendors of the open profession, per faction (right end of the profession bar)
@@ -2134,7 +2145,8 @@ local function build()
         b:SetScript("OnClick", function(self) if state.prof then ns.ProfessionNPCMenu(self, state.prof, side[1]) end end)
         hooksecurefunc(b, "LockHighlight", function(self) self:SetBackdropBorderColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1) end)
         hooksecurefunc(b, "UnlockHighlight", function(self) self:SetBackdropBorderColor(ns.T.border[1], ns.T.border[2], ns.T.border[3], 1) end)
-        if i == 1 then b:SetPoint("RIGHT", profBar, "RIGHT", -28, 0) else b:SetPoint("LEFT", f.facTabs[1], "RIGHT", 4, 0) end
+        -- stacked on the bar's right end: Alliance above, Horde below
+        if i == 1 then b:SetPoint("BOTTOMRIGHT", profBar, "RIGHT", -8, 2) else b:SetPoint("TOPRIGHT", profBar, "RIGHT", -8, -2) end
         b:SetScript("OnEnter", function(self)
             local info = ns.PROF[state.prof]
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")

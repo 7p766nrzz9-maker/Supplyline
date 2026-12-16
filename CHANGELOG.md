@@ -2,6 +2,10 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **A taller profession header (3.14.38).** The header inside a profession is now twice as tall (52px): a 40px
+  round profession icon, the name in the large title font with the count on its own line underneath, and the
+  Alliance and Horde buttons stacked on the right. The list moves down while it shows, and back up on the
+  profession cards.
 - **A bolder profession header (3.14.37).** Inside a profession, the title bar is now a dark pill with a
   cyan edge, the profession's icon in a circle, and its name in the large title font and the profession's colour.
   The count shortens to just the number when space is tight, then moves to the bar's hover tooltip, so long names
