@@ -1388,7 +1388,10 @@ local function showItem(itemID)
                 tt:AddLine(ns.ZoneName(z.map))
                 tt:AddLine("Click: start this route (route window, minimap lines, waypoint to the next node)", 1, 1, 1, true)
                 tt:AddLine("Right-click: stop the active route", 1, 1, 1)
-                if not z.measured then tt:AddLine("Gold per hour is an estimate until you've farmed here for 10 minutes.", 0.7, 0.7, 0.7, true) end
+                if not z.measured then
+                    local live = (R.LIVE_POOL and R.LIVE_POOL[z.kind] or 0.25) * 100
+                    tt:AddLine(string.format("Estimate assumes ~%d%% of spots are up, solo farming, and a 5%% AH cut. Replaced by your own rate after 10 min on this route.", math.floor(live + 0.5)), 0.7, 0.7, 0.7, true)
+                end
             end
         end
         addText(ns.Gray("Uses nodes your skill can gather. Straight lines between nodes - go round water and cliffs. Ctrl+Alt-click the reagent in your bags to start its best route."), nil, 8)
