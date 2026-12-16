@@ -2,6 +2,10 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **A bolder profession header (3.14.37).** Inside a profession, the title bar is now a dark pill with a
+  cyan edge, the profession's icon in a circle, and its name in the large title font and the profession's colour.
+  The count shortens to just the number when space is tight, then moves to the bar's hover tooltip, so long names
+  keep their full size and are never cut off.
 - **Map-focused route window and POV GPS mode (3.14.36).** The map now takes most of the route window:
   the "Next" row is gone, and a status pill on the map shows distance to the next node, nodes up and the lap.
   The gold panel is a 2-line footer (gold per hour, status and estimate; time, best item and earnings), with the
