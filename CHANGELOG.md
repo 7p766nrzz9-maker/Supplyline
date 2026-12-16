@@ -2,6 +2,11 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Realistic farm estimates (3.14.32).** Estimates assume only part of a zone's spawns are live at once (a quarter of
+  ore and herb spots, a third of pools, under half of mobs), so routes run slower and respawn caps are lower. Rare finds
+  from nodes (gems, Arcane Crystal) use their real chance instead of the ore yield. Mob drops use their open-world route
+  like nodes do. Estimated gold an hour uses the careful price, keeps 95% after the auction house cut, is shown in whole
+  gold, and says so on the Farm card and in the zone list.
 - **Map follows the Farm card (3.14.31).** The zone map's recommended zone is now the Farm card's zone, so they always
   agree, and its card has a crisp 2px cyan border. Close buttons use a plain X so no font can show a missing-glyph box.
 - **More gathering spots (3.14.30).** 2,302 extra herb and ore node positions across 34 node types (Copper to Black Lotus),

@@ -95,16 +95,17 @@ end
 -- items per hour you'd get farming it yourself (measured from your runs when there are any)
 function ns.FarmRate(itemID)
     local R = ns.Route
-    if R and R.HasNodes(itemID) then
-        local z = routeZone(itemID)
+    -- nodes and open-world mobs alike: the best route zone
+    local z = R and routeZone(itemID)
+    if z then
         -- your own runs: count of this item looted per hour, not the gold value of everything you looted
-        local iph = z and R.ItemsPerHour and R.ItemsPerHour(itemID, z.map)
+        local iph = R.ItemsPerHour and R.ItemsPerHour(itemID, z.map)
         if iph then return iph, z.map, true end
-        local est = z and R.EstItemsPerHour and R.EstItemsPerHour(z)   -- estimated items an hour, no prices involved
+        local est = R.EstItemsPerHour and R.EstItemsPerHour(z)   -- estimated items an hour, no prices involved
         if est and est > 0 then return est, z.map, false end
-        return nil
     end
-    -- mob drops: about 90 kills an hour at the best usable mob
+    if R and R.HasNodes(itemID) then return nil end
+    -- mob drops with no open-world route: about 60 kills an hour at the best usable mob
     local src = D.src[itemID]
     local best, bestScore, bmap
     for _, m in ipairs(ns.AttackableMobs(src and src.mobs)) do
@@ -116,7 +117,7 @@ function ns.FarmRate(itemID)
             if not block and (not bestScore or sc > bestScore) then best, bestScore, bmap = m[2], sc, zmap end
         end
     end
-    if best then return 90 * best / 10000, bmap, false end
+    if best then return 60 * best / 10000, bmap, false end
     return nil
 end
 
@@ -148,14 +149,16 @@ function ns.Verdict(itemID, qty)
     if rate and rate > 0 then
         v.rate, v.map, v.measured = rate, map, measured
         v.minutes = qty / rate * 60
-        local worth = unit or (P.Estimate and P.Estimate(itemID))
-        if worth then v.gph = rate * worth end
+        -- the same careful price the zone estimates use; estimates keep what's left after the 5% auction house cut
+        local worth = (P.Estimate and P.Estimate(itemID)) or unit
+        if worth then v.gph = rate * worth * (measured and 1 or (ns.Route and ns.Route.AH_CUT or 0.95)) end
         local R = ns.Route
         if R and map then
             for _, z in ipairs(R.Zones(itemID)) do
                 if z.map == map then
                     v.zone = z
                     if z.kind == "mob" then v.perUnit, v.spots = z.chance, z.n
+                    elseif z.chance and z.chance < 0.5 then v.perUnit, v.spots, v.isChance = z.chance, z.n, true   -- a rare find
                     else v.perUnit, v.spots = (R.YIELD[z.kind] or 1.5), z.n end
                     break
                 end
