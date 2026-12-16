@@ -32,7 +32,12 @@ end
 local function frameW() return (f and f:GetWidth() and f:GetWidth() > 0) and f:GetWidth() or savedW() end
 local function frameH() return (f and f:GetHeight() and f:GetHeight() > 0) and f:GetHeight() or savedH() end
 local ROW_H = 18
-local state = { mode = "home", search = "", prof = nil, selected = nil, zone = nil, hereOnly = false }
+-- the header strip is 48px tall; everything under it (tabs, search row, panes) starts 12px lower than
+-- it did under the old 36px header
+local HEADER_H = 48
+local PANE_TOP = -116          -- top of the list, map and details panes
+local PANE_EDGE = { 0, 0.81, 1, 0.70 }   -- pane outlines: #00CFFF at 70%
+local state ={ mode = "home", search = "", prof = nil, selected = nil, zone = nil, hereOnly = false }
 ns.BrowserState = state
 
 local function profList(profString)
@@ -59,6 +64,38 @@ local function Scrollbar(parent, onChange)
     return ns.Scrollbar(parent, onChange, 8)
 end
 
+-- a crisp 1px pane outline in 70% cyan with softly rounded corners: the straight edges stop 2px short
+-- of each corner and one diagonal pixel joins them (a backdrop's 1px edge can only make square corners).
+-- It lives on the window, not inside the pane, so a scaled pane (the zone map) still gets an exact 1px line,
+-- and it shows and hides with the pane it wraps.
+local function PaneOutline(parent, target)
+    local o = CreateFrame("Frame", nil, parent)
+    o:SetFrameLevel((parent:GetFrameLevel() or 1) + 1)
+    local c = PANE_EDGE
+    local function px(...)
+        local t = o:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(c[1], c[2], c[3], c[4])
+        for i = 1, select("#", ...), 3 do
+            local pt, x, y = select(i, ...)
+            t:SetPoint(pt, o, pt, x, y)
+        end
+        return t
+    end
+    local top = px("TOPLEFT", 2, 0, "TOPRIGHT", -2, 0); top:SetHeight(1)
+    local bot = px("BOTTOMLEFT", 2, 0, "BOTTOMRIGHT", -2, 0); bot:SetHeight(1)
+    local lft = px("TOPLEFT", 0, -2, "BOTTOMLEFT", 0, 2); lft:SetWidth(1)
+    local rgt = px("TOPRIGHT", 0, -2, "BOTTOMRIGHT", 0, 2); rgt:SetWidth(1)
+    for _, p in ipairs({ { "TOPLEFT", 1, -1 }, { "TOPRIGHT", -1, -1 }, { "BOTTOMLEFT", 1, 1 }, { "BOTTOMRIGHT", -1, 1 } }) do
+        px(p[1], p[2], p[3]):SetSize(1, 1)
+    end
+    if target then
+        o:SetShown(target:IsShown())
+        target:HookScript("OnShow", function() o:Show() end)
+        target:HookScript("OnHide", function() o:Hide() end)
+    end
+    return o
+end
+
 ----------------------------------------------------------------------------------------------------
 -- virtual list (left pane)
 ----------------------------------------------------------------------------------------------------
@@ -68,7 +105,7 @@ local picker   -- profession cards (built with the list)
 local MAX_ROWS = 90
 local function listVisible()
     local h = list.box and list.box:GetHeight() or 0
-    if h <= 0 then h = H - 114 end
+    if h <= 0 then h = H + PANE_TOP - 10 end
     return math.max(1, math.min(MAX_ROWS, math.floor((h - 14) / ROW_H)))
 end
 
@@ -82,7 +119,8 @@ function list:Refresh()
             for _, r in ipairs(self.rows) do r:Hide() end
             self.bar:Hide()
             picker:Render(self.data)
-            if f and f.crumb then f.crumb:SetText(ns.Gray("Pick a profession")) end
+            if f and f.profBar then f.profBar:Hide() end
+            if f and f.crumb then f.crumb:Show(); f.crumb:SetText(ns.Gray("Pick a profession")) end
             return
         end
     end
@@ -133,15 +171,22 @@ function list:Refresh()
     end
     local shown = 0
     for _, e in ipairs(self.data) do if not e.header and not e.back and not e.prof and not e.rankGroup then shown = shown + 1 end end
-    local showTabs = state.prof and (state.mode == "reagents" or state.mode == "recipes")
+    -- inside a profession (Reagents or Recipes) the profession bar replaces the crumb in the same row,
+    -- so the list never moves and there's no gap either way
+    local info = ns.PROF[state.prof]
+    local showBar = (info and (state.mode == "reagents" or state.mode == "recipes")) and true or false
     for i, b in ipairs(f.facTabs or {}) do
-        b:SetShown(showTabs and true or false)
+        b:SetShown(showBar)
         -- your own faction stands out
         local me = ns.PlayerFaction()
         if (i == 1 and me == "A") or (i == 2 and me == "H") then b:LockHighlight() else b:UnlockHighlight() end
     end
+    if f.profBar then
+        f.profBar:SetShown(showBar)
+        f.crumb:SetShown(not showBar)
+        if showBar then f.profBar:SetProfession(info, shown, state.mode == "recipes" and "recipes" or "reagents") end
+    end
     if state.mode == "reagents" or state.mode == "recipes" or state.mode == "home" then
-        local info = ns.PROF[state.prof]
         f.crumb:SetText(info and (ns.Color(info.color, info.name) .. ns.Gray("  " .. shown .. (state.mode == "recipes" and " recipes" or " reagents")))
             or (state.search ~= "" and ns.Gray(shown .. " found") or ns.Gray("Pick a profession")))
     else
@@ -319,7 +364,7 @@ end
 
 local function buildList(parent)
     local box = CreateFrame("Frame", nil, parent)
-    box:SetPoint("TOPLEFT", 10, -104)
+    box:SetPoint("TOPLEFT", 10, PANE_TOP)
     box:SetPoint("BOTTOMLEFT", 10, 10)
     box:SetWidth(LIST_W)
     box:EnableMouseWheel(true)
@@ -474,11 +519,6 @@ local function professionRows(count)
     end
     return out
 end
-local function backRow()
-    local info = ns.PROF[state.prof]
-    return { key = "back", back = true, icon = "Interface\\AddOns\\Supplyline\\Media\\UI\\Arrow",
-        text = (info and ("|T" .. info.icon .. ":14:14:0:0:64:64:5:59:5:59|t  ") or "") .. ns.Color(info and info.color or "ffffffff", info and info.name or "") }
-end
 
 local function searchMatch(...)
     local s = state.search
@@ -539,7 +579,7 @@ local function groupByRank(rows)
     end
     local buckets = {}
     for _, e in ipairs(rows) do local i = rankOf(e.skill); buckets[i] = buckets[i] or {}; table.insert(buckets[i], e) end
-    local out = { backRow() }
+    local out = {}   -- the way back is the profession bar's arrow (f.profBar)
     local searching = state.search ~= ""
     for i, rk in ipairs(RANKS) do
         local b = buckets[i]
@@ -593,7 +633,6 @@ function builders.reagents()
         end
         return res
     end
-    if state.prof then table.insert(out, 1, backRow()) end
     return out
 end
 function builders.recipes()
@@ -1762,23 +1801,44 @@ local function build()
     tinsert(UISpecialFrames, "SupplylineBrowser")
     f:Hide()
 
-    local logo = f:CreateTexture(nil, "ARTWORK")
-    logo:SetTexture(ns.MICRO_ICON); logo:SetSize(28, 28); logo:SetPoint("TOPLEFT", 10, -5)
-    -- a little character: the header fades from charcoal on the left to black, with a soft cyan glow behind the logo
+    -- matte window backdrop behind every pane (1px inside the window's own edge)
+    local wbg = f:CreateTexture(nil, "BACKGROUND", nil, 0)
+    wbg:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\WindowBg")
+    wbg:SetPoint("TOPLEFT", 1, -1); wbg:SetPoint("BOTTOMRIGHT", -1, 1)
+
+    -- 48px panoramic header: the gathering-map strip, with "Supplyline" centred over it
     local hdr = f:CreateTexture(nil, "BACKGROUND", nil, 1)
-    hdr:SetPoint("TOPLEFT", 1, -1); hdr:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -1, -37)
-    hdr:SetColorTexture(1, 1, 1, 1)
-    if hdr.SetGradient and CreateColor then
-        hdr:SetGradient("HORIZONTAL", CreateColor(0.13, 0.14, 0.16, 1), CreateColor(0.02, 0.02, 0.025, 1))
-    else hdr:SetColorTexture(0.06, 0.06, 0.07, 1) end
-    local glow = f:CreateTexture(nil, "BACKGROUND", nil, 2)
-    glow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\RadialGlow")
-    glow:SetSize(120, 70); glow:SetPoint("CENTER", logo, "CENTER", 20, 0)
-    glow:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.22)
-    local title = f:CreateFontString(nil, "OVERLAY"); title:SetFontObject(ns.fontTitle); title:SetPoint("LEFT", logo, "RIGHT", 8, 0)
+    hdr:SetPoint("TOPLEFT", 1, -1); hdr:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -1, -HEADER_H - 1)
+    hdr:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\HeaderBg")
+    hdr:SetTexCoord(0, 1, 0, 1)
+    hdr:SetVertexColor(1, 1, 1, 1)
+    -- the strip is 2048x128; show a centred band of it at the header's own proportions, so a wide
+    -- window never stretches the art sideways
+    local function fitHeaderArt()
+        local w = (f:GetWidth() or 0) - 2
+        if w <= 0 then return end
+        local band = math.min(1, (HEADER_H / w) * (2048 / 128))
+        hdr:SetTexCoord(0, 1, 0.5 - band / 2, 0.5 + band / 2)
+    end
+    f:HookScript("OnSizeChanged", fitHeaderArt)
+    fitHeaderArt()
+    -- the title keeps its high-contrast look when the font changes (/sl font, font size)
+    local titleFont = CreateFont("SupplylineFontHeaderTitle")
+    local function styleTitleFont()
+        titleFont:CopyFontObject(ns.fontTitle)
+        titleFont:SetTextColor(1, 1, 1, 1)
+        titleFont:SetShadowColor(0, 0, 0, 0.95)
+        titleFont:SetShadowOffset(1.5, -1.5)
+    end
+    styleTitleFont()
+    hooksecurefunc(ns, "ApplyFont", styleTitleFont)
+    local title = f:CreateFontString(nil, "OVERLAY"); title:SetFontObject(titleFont)
+    title:ClearAllPoints()
+    title:SetPoint("CENTER", hdr, "CENTER", 0, 0)
     title:SetText("Supplyline")
-    local close = ns.CloseButton(f); close:SetPoint("TOPRIGHT", -8, -9)
-    local bar = ns.AccentLine(f); bar:SetPoint("TOPLEFT", 1, -37); bar:SetPoint("TOPRIGHT", -1, -37)
+    -- header controls sit on the header's centre line
+    local close = ns.CloseButton(f); close:SetPoint("RIGHT", f, "TOPRIGHT", -8, -(HEADER_H / 2 + 1))
+    local bar = ns.AccentLine(f); bar:SetPoint("TOPLEFT", 1, -HEADER_H - 1); bar:SetPoint("TOPRIGHT", -1, -HEADER_H - 1)
     local help = Button(f, "?", 20, 18, function() ns.StartTour() end)
     help:SetPoint("RIGHT", close, "LEFT", -6, 0)
     help:SetScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:AddLine("Take the tour"); GameTooltip:AddLine("A walk through every Supplyline feature.", 1, 1, 1); GameTooltip:Show() end)
@@ -1899,18 +1959,27 @@ local function build()
             ns.SetMode(m[1])
         end)
         b.hideOwnLine = true
-        if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 6, -41) end
+        if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 6, -53) end
         modeButtons[m[1]] = b; prev = b
     end
     f.modeButtons = modeButtons
+    -- the floating cyan bar under the selected tab, with a soft glow behind it; the glow is anchored to
+    -- the bar, so it glides with it
     local tabLine = f:CreateTexture(nil, "OVERLAY", nil, 3)
     tabLine:SetHeight(2)
     tabLine:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
+    local tabGlow = f:CreateTexture(nil, "OVERLAY", nil, 2)
+    tabGlow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\TabGlow")
+    tabGlow:SetVertexColor(0, 0.81, 1, 0.55)
+    tabGlow:SetPoint("TOPLEFT", tabLine, "TOPLEFT", -10, 6)
+    tabGlow:SetPoint("BOTTOMRIGHT", tabLine, "BOTTOMRIGHT", 10, -6)
+    hooksecurefunc(tabLine, "Show", function() tabGlow:Show() end)
+    hooksecurefunc(tabLine, "Hide", function() tabGlow:Hide() end)
     local tabDrv = CreateFrame("Frame", nil, f)
     local tlX, tlW, tlTX, tlTW = 14, 40, 14, 40
     local function paintTabLine()
         tabLine:ClearAllPoints()
-        tabLine:SetPoint("TOPLEFT", f, "TOPLEFT", tlX, -63)
+        tabLine:SetPoint("TOPLEFT", f, "TOPLEFT", tlX, -75)
         tabLine:SetWidth(math.max(12, tlW))
     end
     local lineOn                     -- the tab the underline sits under
@@ -1918,18 +1987,18 @@ local function build()
         if not btn then return end
         lineOn = btn
         local fl, bl = f:GetLeft(), btn:GetLeft()
-        local targetW = math.max(12, (btn:GetWidth() or 40) - 16)
+        local targetW = math.max(12, (btn:GetWidth() or 40) - 20)   -- inset 10px each side: a floating bar
         if not (fl and bl) then
             -- not laid out yet (the window hasn't been shown): sit under the tab now, glide from here later
             tabDrv:SetScript("OnUpdate", nil)
             tabLine:ClearAllPoints()
-            tabLine:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 8, 0)
+            tabLine:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 10, 0)
             tabLine:SetWidth(targetW)
             tabLine:Show()
             tlX = nil
             return
         end
-        local targetX = (bl - fl) + 8
+        local targetX = (bl - fl) + 10
         if not tabLine:IsShown() or not tlX then
             tabDrv:SetScript("OnUpdate", nil)
             tlX, tlW = targetX, targetW
@@ -1957,8 +2026,8 @@ local function build()
 
     -- search
     local search = CreateFrame("EditBox", nil, f, "SearchBoxTemplate")
-    search:SetSize(420, 30)
-    search:SetPoint("TOPLEFT", f, "TOPLEFT", LIST_W + 24, -69)
+    search:SetSize(420, 26)   -- 26px: its underline stays clear of the pane outlines below
+    search:SetPoint("TOPLEFT", f, "TOPLEFT", LIST_W + 24, -81)
     ns.SearchBubble(search)
     search:SetScript("OnTextChanged", function(self, user)
         SearchBoxTemplate_OnTextChanged(self)
@@ -1969,12 +2038,55 @@ local function build()
     f.search = search
 
     -- where you are in the list, and the "only what I can use" switch
-    f.crumb = Text(f); f.crumb:SetPoint("TOPLEFT", 12, -79); f.crumb:SetWidth(LIST_W - 64); f.crumb:SetWordWrap(false)
+    f.crumb = Text(f); f.crumb:SetPoint("TOPLEFT", 12, -91); f.crumb:SetWidth(LIST_W - 64); f.crumb:SetWordWrap(false)
     f.count = f.crumb
-    -- trainers and vendors of the open profession, per faction
+
+    -- profession title bar: shown instead of the crumb while you're inside a profession (Reagents or
+    -- Recipes). Back button, the profession's name and how many it has, its faction trainer buttons on the right.
+    local profBar = CreateFrame("Frame", nil, f)
+    profBar:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -85)
+    profBar:SetSize(LIST_W, 24)
+    profBar:Hide()
+    local back = CreateFrame("Button", nil, profBar)
+    back:SetSize(22, 22); back:SetPoint("LEFT", 0, 0)
+    back.ring = ns.Pill(back, "fill", "BACKGROUND", 0):Follow(back, 0, 0)
+    back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.14)
+    back.arrow = back:CreateTexture(nil, "ARTWORK")
+    back.arrow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\Arrow")
+    back.arrow:SetSize(16, 16); back.arrow:SetPoint("CENTER", 0, 0)
+    back.arrow:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
+    back:SetScript("OnClick", function() ns.PlayUISound("tab"); ns.ShowDetails({ back = true }) end)
+    back:SetScript("OnEnter", function(self)
+        ns.HoverSound()
+        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.32)
+        back.arrow:SetVertexColor(1, 1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Back to all professions")
+        GameTooltip:Show()
+    end)
+    back:SetScript("OnLeave", function()
+        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.14)
+        back.arrow:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
+        GameTooltip:Hide()
+    end)
+    profBar.back = back
+    profBar.name = Text(profBar, true); profBar.name:SetPoint("LEFT", back, "RIGHT", 8, 0); profBar.name:SetWordWrap(false)
+    profBar.sub = Text(profBar); profBar.sub:SetPoint("LEFT", profBar.name, "RIGHT", 8, 0); profBar.sub:SetWordWrap(false)
+    -- name and count for the open profession; the crumb steps aside while the bar shows
+    function profBar:SetProfession(info, shown, what)
+        self.name:SetText(ns.Color(info.color, info.name))
+        self.sub:SetText(ns.Gray(shown .. " " .. what))
+        -- leave room for the two faction buttons (22 + 4 + 22) and a little air
+        local room = LIST_W - 22 - 8 - 56 - 8
+        self.name:SetWidth(math.min(math.ceil(self.name:GetStringWidth() or 0) + 1, math.floor(room * 0.6)))
+        self.sub:SetWidth(math.max(20, room - self.name:GetWidth() - 8))
+    end
+    f.profBar = profBar
+
+    -- trainers and vendors of the open profession, per faction (right end of the profession bar)
     f.facTabs = {}
     for i, side in ipairs({ { "A", "Alliance", "Interface\\Icons\\INV_BannerPVP_02" }, { "H", "Horde", "Interface\\Icons\\INV_BannerPVP_01" } }) do
-        local b = CreateFrame("Button", nil, f, "BackdropTemplate")
+        local b = CreateFrame("Button", nil, profBar, "BackdropTemplate")
         b:SetSize(22, 22)
         ns.SkinFrame(b, { 0, 0, 0, 1 }, ns.T.border)
         b.ic = b:CreateTexture(nil, "ARTWORK"); b.ic:SetPoint("TOPLEFT", 1, -1); b.ic:SetPoint("BOTTOMRIGHT", -1, 1)
@@ -1983,7 +2095,7 @@ local function build()
         b:SetScript("OnClick", function(self) if state.prof then ns.ProfessionNPCMenu(self, state.prof, side[1]) end end)
         hooksecurefunc(b, "LockHighlight", function(self) self:SetBackdropBorderColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1) end)
         hooksecurefunc(b, "UnlockHighlight", function(self) self:SetBackdropBorderColor(ns.T.border[1], ns.T.border[2], ns.T.border[3], 1) end)
-        if i == 1 then b:SetPoint("TOPRIGHT", f, "TOPLEFT", 10 + LIST_W - 28, -74) else b:SetPoint("LEFT", f.facTabs[1], "RIGHT", 4, 0) end
+        if i == 1 then b:SetPoint("RIGHT", profBar, "RIGHT", -28, 0) else b:SetPoint("LEFT", f.facTabs[1], "RIGHT", 4, 0) end
         b:SetScript("OnEnter", function(self)
             local info = ns.PROF[state.prof]
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
@@ -2105,7 +2217,7 @@ local function build()
 
     -- detail pane
     local right = CreateFrame("Frame", nil, f)
-    right:SetPoint("TOPLEFT", LIST_W + 24, -104)
+    right:SetPoint("TOPLEFT", LIST_W + 24, PANE_TOP)
     f.right = right
     -- fits the map column and the details into the window's current width and height.
     -- The map column keeps its proportions and is shown smaller or larger as a whole (like the
@@ -2121,12 +2233,12 @@ local function build()
             local k = (mapCol - 16) / MAP_W
             mapFrame:SetScale(k)
             mapFrame:ClearAllPoints()
-            mapFrame:SetPoint("TOPLEFT", f, "TOPLEFT", x / k, -104 / k)
-            mapFrame:SetHeight((fh - 114) / k)
+            mapFrame:SetPoint("TOPLEFT", f, "TOPLEFT", x / k, PANE_TOP / k)
+            mapFrame:SetHeight((fh + PANE_TOP - 10) / k)
             x = x + mapCol
         end
         right:ClearAllPoints()
-        right:SetPoint("TOPLEFT", x, -104)
+        right:SetPoint("TOPLEFT", x, PANE_TOP)
         right:SetPoint("BOTTOMRIGHT", -10, 16)   -- leaves the corner free for the resize grip
         detail.width = fw - 10 - x - 12
         -- the search bar shares its row with "Only what I can use"
@@ -2154,9 +2266,16 @@ local function build()
         self:SetText(mapOn() and "Hide map" or "Show map")
         if detail.scroll then layoutDetail() end
     end)
-    mapToggle:SetPoint("TOPRIGHT", -12, -42)
-    local sep = f:CreateTexture(nil, "ARTWORK"); sep:SetColorTexture(ns.T.border[1], ns.T.border[2], ns.T.border[3], 1); sep:SetWidth(1)
-    sep:SetPoint("TOPLEFT", right, "TOPLEFT", -8, 0); sep:SetPoint("BOTTOMLEFT", right, "BOTTOMLEFT", -8, 0)
+    mapToggle:SetPoint("TOPRIGHT", -12, -54)
+    -- 70% cyan outlines around the list, the zone map and the details (they replace the old grey divider).
+    -- Each sits 4px outside its pane; the map's outline follows the map at any map scale.
+    local listEdge = PaneOutline(f, list.box)
+    listEdge:SetPoint("TOPLEFT", list.box, "TOPLEFT", -4, 4); listEdge:SetPoint("BOTTOMRIGHT", list.box, "BOTTOMRIGHT", 4, -4)
+    -- (offsets are in the outline's own, unscaled pixels, so the map's air stays 4px at any map scale)
+    local mapEdge = PaneOutline(f, mapFrame)
+    mapEdge:SetPoint("TOPLEFT", mapFrame, "TOPLEFT", -4, 4); mapEdge:SetPoint("BOTTOMRIGHT", mapFrame, "BOTTOMRIGHT", 4, -4)
+    local rightEdge = PaneOutline(f, right)
+    rightEdge:SetPoint("TOPLEFT", right, "TOPLEFT", -6, 4); rightEdge:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 6)
 
     -- item header
     local hd = CreateFrame("Frame", nil, right)
@@ -2277,9 +2396,11 @@ local function build()
     -- Home and Crafting planner pages cover the map and details
     if ns.CreatePages then
         local page = ns.CreatePages(f)
-        page:SetPoint("TOPLEFT", LIST_W + 24, -104)
+        page:SetPoint("TOPLEFT", LIST_W + 24, PANE_TOP)
         page:SetPoint("BOTTOMRIGHT", -10, 10)
         f.page = page
+        local pageEdge = PaneOutline(f, page)
+        pageEdge:SetPoint("TOPLEFT", page, "TOPLEFT", -4, 4); pageEdge:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 4, -4)
     end
     ns.On("ROUTE_CHANGED", function() if f:IsShown() and detail.idle then showIdle() end end)
     ns.On("PRICES_CHANGED", function() if f:IsShown() and detail.idle then showIdle() end end)

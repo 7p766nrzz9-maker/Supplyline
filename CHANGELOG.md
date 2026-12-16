@@ -2,6 +2,14 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Cartographer header and panes (3.14.34).** The window has a taller 48px header with a panoramic gathering-map
+  strip and a centred, high-contrast white "Supplyline" title; Sound, Scale, ? and close sit on its centre line. The
+  selected tab is bright white over a floating cyan bar with a soft glow that glides between tabs; other tabs are
+  muted grey and brighten with a faint cyan underline on hover. A matte backdrop sits behind the panes, and the list,
+  zone map and details (and the Home and planner pages) have 70% cyan outlines with softly rounded corners. Inside a
+  profession, a Profession Title Bar replaces the back row in the list: a round back button with the 16x16 arrow, the
+  profession's name and count, and the Alliance and Horde trainer buttons on the right. New images need a full game
+  restart, not just /reload.
 - **Hover note (3.14.33).** Farming Route zones explain their estimate on hover: share of spots assumed up, solo
   farming, the 5% AH cut, and that your own rate replaces it after 10 minutes on the route.
 - **Honest farm & gold-per-hour estimates (3.14.32).** Farming estimates now model active spawn-pool density (~25% of
