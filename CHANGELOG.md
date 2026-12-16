@@ -2,6 +2,10 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Header, tabs and panes checked against the reference (3.14.35).** The 48px panoramic HeaderBg.tga header with a
+  high-contrast centred Supplyline title, the floating cyan active-tab bar with its TabGlow.tga halo and hover states,
+  the matte WindowBg.tga backdrop with 70% cyan pane outlines, and the Profession Title Bar (f.profBar) with its 16x16
+  Arrow.tga back button, all verified. Long profession names now always fit the bar instead of being cut off.
 - **Cartographer header and panes (3.14.34).** The window has a taller 48px header with a panoramic gathering-map
   strip and a centred, high-contrast white "Supplyline" title; Sound, Scale, ? and close sit on its centre line. The
   selected tab is bright white over a floating cyan bar with a soft glow that glides between tabs; other tabs are

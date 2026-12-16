@@ -2073,13 +2073,22 @@ local function build()
     profBar.name = Text(profBar, true); profBar.name:SetPoint("LEFT", back, "RIGHT", 8, 0); profBar.name:SetWordWrap(false)
     profBar.sub = Text(profBar); profBar.sub:SetPoint("LEFT", profBar.name, "RIGHT", 8, 0); profBar.sub:SetWordWrap(false)
     -- name and count for the open profession; the crumb steps aside while the bar shows
+    profBar.nameFont, profBar.subFont = profBar.name:GetFontObject(), profBar.sub:GetFontObject()
+    -- name and count for the open profession. Long names ("Leatherworking", "Blacksmithing") never get cut off
+    -- with "...": first the count drops to the small font, then the name does, and only if the name alone
+    -- fills the bar does the count step aside.
     function profBar:SetProfession(info, shown, what)
+        local function width(fs) return math.ceil(fs:GetStringWidth() or 0) + 1 end
+        -- room between the back button and the two faction buttons (22 + 4 + 22), with a little air
+        local room = LIST_W - 22 - 8 - 56 - 8
+        self.name:SetFontObject(self.nameFont); self.sub:SetFontObject(self.subFont)
         self.name:SetText(ns.Color(info.color, info.name))
         self.sub:SetText(ns.Gray(shown .. " " .. what))
-        -- leave room for the two faction buttons (22 + 4 + 22) and a little air
-        local room = LIST_W - 22 - 8 - 56 - 8
-        self.name:SetWidth(math.min(math.ceil(self.name:GetStringWidth() or 0) + 1, math.floor(room * 0.6)))
-        self.sub:SetWidth(math.max(20, room - self.name:GetWidth() - 8))
+        local nw, sw = width(self.name), width(self.sub)
+        if nw + 8 + sw > room then self.sub:SetFontObject(ns.fontMicro or self.subFont); sw = width(self.sub) end
+        if nw + 8 + sw > room then self.name:SetFontObject(ns.font); nw = width(self.name) end
+        self.sub:SetShown(nw + 8 + sw <= room)
+        self.name:SetWidth(nw); self.sub:SetWidth(sw)
     end
     f.profBar = profBar
 
