@@ -2044,13 +2044,17 @@ local function build()
     -- profession title bar: shown instead of the crumb while you're inside a profession (Reagents or
     -- Recipes). Back button, the profession's name and how many it has, its faction trainer buttons on the right.
     local profBar = CreateFrame("Frame", nil, f)
-    profBar:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -85)
-    profBar:SetSize(LIST_W, 24)
+    profBar:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -82)
+    profBar:SetSize(LIST_W, 26)
     profBar:Hide()
+    -- a dark pill with a crisp cyan edge, so the open profession reads as the page's header
+    profBar.bg = ns.BorderPill(profBar, "BACKGROUND", 0):Follow(profBar)
+    profBar.bg:SetFill(0.05, 0.07, 0.09, 0.96)
+    profBar.bg:SetEdge(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.6)
     local back = CreateFrame("Button", nil, profBar)
-    back:SetSize(22, 22); back:SetPoint("LEFT", 0, 0)
-    back.ring = ns.Pill(back, "fill", "BACKGROUND", 0):Follow(back, 0, 0)
-    back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.14)
+    back:SetSize(20, 20); back:SetPoint("LEFT", 3, 0)
+    back.ring = ns.Pill(back, "fill", "BORDER", 0):Follow(back, 0, 0)
+    back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.16)
     back.arrow = back:CreateTexture(nil, "ARTWORK")
     back.arrow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\Arrow")
     back.arrow:SetSize(16, 16); back.arrow:SetPoint("CENTER", 0, 0)
@@ -2058,38 +2062,64 @@ local function build()
     back:SetScript("OnClick", function() ns.PlayUISound("tab"); ns.ShowDetails({ back = true }) end)
     back:SetScript("OnEnter", function(self)
         ns.HoverSound()
-        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.32)
+        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.34)
         back.arrow:SetVertexColor(1, 1, 1, 1)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Back to all professions")
         GameTooltip:Show()
     end)
     back:SetScript("OnLeave", function()
-        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.14)
+        back.ring:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.16)
         back.arrow:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
         GameTooltip:Hide()
     end)
     profBar.back = back
-    profBar.name = Text(profBar, true); profBar.name:SetPoint("LEFT", back, "RIGHT", 8, 0); profBar.name:SetWordWrap(false)
-    profBar.sub = Text(profBar); profBar.sub:SetPoint("LEFT", profBar.name, "RIGHT", 8, 0); profBar.sub:SetWordWrap(false)
-    -- name and count for the open profession; the crumb steps aside while the bar shows
-    profBar.nameFont, profBar.subFont = profBar.name:GetFontObject(), profBar.sub:GetFontObject()
-    -- name and count for the open profession. Long names ("Leatherworking", "Blacksmithing") never get cut off
-    -- with "...": first the count drops to the small font, then the name does, and only if the name alone
-    -- fills the bar does the count step aside.
+    -- the profession's icon, in a circle with a thin cyan ring
+    profBar.iconRing = profBar:CreateTexture(nil, "BORDER")
+    profBar.iconRing:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask")
+    profBar.iconRing:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
+    profBar.iconRing:SetSize(22, 22); profBar.iconRing:SetPoint("LEFT", back, "RIGHT", 5, 0)
+    profBar.icon = profBar:CreateTexture(nil, "ARTWORK")
+    profBar.icon:SetSize(20, 20); profBar.icon:SetPoint("CENTER", profBar.iconRing, "CENTER")
+    local mk = profBar.CreateMaskTexture and profBar:CreateMaskTexture()
+    if mk then
+        mk:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mk:SetAllPoints(profBar.icon)
+        profBar.icon:AddMaskTexture(mk)
+    end
+    profBar.name = Text(profBar, true); profBar.name:SetPoint("LEFT", profBar.iconRing, "RIGHT", 7, 0); profBar.name:SetWordWrap(false)
+    profBar.sub = Text(profBar); profBar.sub:SetPoint("LEFT", profBar.name, "RIGHT", 7, -1); profBar.sub:SetWordWrap(false)
+    profBar.nameFont, profBar.subFont = ns.fontTitle or profBar.name:GetFontObject(), ns.fontMicro or profBar.sub:GetFontObject()
+    -- name (large title font, in the profession's colour) and its count. The name keeps its size: when a long
+    -- name ("Leatherworking", "Blacksmithing") leaves no room, the count shortens to the number, then steps
+    -- aside (hover the bar to see it).
+    -- Nothing is ever cut off with "...": only a name too wide on its own steps down a font size.
     function profBar:SetProfession(info, shown, what)
         local function width(fs) return math.ceil(fs:GetStringWidth() or 0) + 1 end
-        -- room between the back button and the two faction buttons (22 + 4 + 22), with a little air
-        local room = LIST_W - 22 - 8 - 56 - 8
+        -- room from the name's start (back 3+20, gap 5, icon 22, gap 7) to the faction buttons (the last 28 + 22px),
+        -- with 6px of air
+        local room = LIST_W - (3 + 20 + 5 + 22 + 7) - (28 + 22) - 6
+        self.icon:SetTexture(info.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
         self.name:SetFontObject(self.nameFont); self.sub:SetFontObject(self.subFont)
         self.name:SetText(ns.Color(info.color, info.name))
         self.sub:SetText(ns.Gray(shown .. " " .. what))
         local nw, sw = width(self.name), width(self.sub)
-        if nw + 8 + sw > room then self.sub:SetFontObject(ns.fontMicro or self.subFont); sw = width(self.sub) end
-        if nw + 8 + sw > room then self.name:SetFontObject(ns.font); nw = width(self.name) end
-        self.sub:SetShown(nw + 8 + sw <= room)
+        if nw > room then self.name:SetFontObject(ns.fontBig or ns.font); nw = width(self.name) end
+        if nw > room then self.name:SetFontObject(ns.font); nw = width(self.name) end
+        -- the count: "125 reagents", or just "125" when that's all that fits, or on hover
+        if nw + 7 + sw > room then self.sub:SetText(ns.Gray(tostring(shown))); sw = width(self.sub) end
+        self.sub:SetShown(nw + 7 + sw <= room)
         self.name:SetWidth(nw); self.sub:SetWidth(sw)
+        self.tipText = info.name .. ":  " .. shown .. " " .. what
     end
+    profBar:EnableMouse(true)
+    profBar:SetScript("OnEnter", function(self)
+        if not self.tipText then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine(self.tipText)
+        GameTooltip:Show()
+    end)
+    profBar:SetScript("OnLeave", function() GameTooltip:Hide() end)
     f.profBar = profBar
 
     -- trainers and vendors of the open profession, per faction (right end of the profession bar)
