@@ -2,6 +2,7 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Rank headers (1.0.1).** Apprentice, Journeyman, Expert and Artisan are now rounded header bars with the larger title font. They are taller than a row and easier to click, and each still opens and closes its group.
 - **Supplyline 1.0 (official release).** The first official release of Supplyline. Builds 3.14.28 through 3.14.39 were alpha builds.
 - **Profession header outline removed (3.14.39).** The header inside a profession no longer has the cyan border
   around it.

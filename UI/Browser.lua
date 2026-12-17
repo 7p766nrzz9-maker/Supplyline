@@ -32,6 +32,7 @@ end
 local function frameW() return (f and f:GetWidth() and f:GetWidth() > 0) and f:GetWidth() or savedW() end
 local function frameH() return (f and f:GetHeight() and f:GetHeight() > 0) and f:GetHeight() or savedH() end
 local ROW_H = 18
+local HDR_H = 30   -- a rank header (Apprentice, Journeyman...): taller than a row, shorter than the profession bar
 -- the header strip is 48px tall; everything under it (tabs, search row, panes) starts 12px lower than
 -- it did under the old 36px header
 local HEADER_H = 48
@@ -105,10 +106,31 @@ local list = { data = {}, offset = 0, rows = {} }
 local picker   -- profession cards (built with the list)
 
 local MAX_ROWS = 90
-local function listVisible()
+local function availH()
     local h = list.box and list.box:GetHeight() or 0
     if h <= 0 then h = H + PANE_TOP - 10 end
-    return math.max(1, math.min(MAX_ROWS, math.floor((h - 14) / ROW_H)))
+    return h - 14
+end
+local function rowH(e) return (e and e.rankGroup) and HDR_H or ROW_H end
+-- how many entries fit in the list from the current offset (rank headers are taller than rows)
+local function listVisible()
+    local avail, used, n = availH(), 0, 0
+    for i = list.offset + 1, #list.data do
+        used = used + rowH(list.data[i])
+        if used > avail or n >= MAX_ROWS then break end
+        n = n + 1
+    end
+    return math.max(1, n)
+end
+-- the largest scroll offset that still fills the list to the bottom
+local function maxOffset()
+    local avail, used, off = availH(), 0, #list.data
+    while off > 0 do
+        used = used + rowH(list.data[off])
+        if used > avail then break end
+        off = off - 1
+    end
+    return off
 end
 
 -- the list's top: lower while the profession header shows. Returns true when it moved (redraw needed).
@@ -138,22 +160,30 @@ function list:Refresh()
             return
         end
     end
-    local n = #self.data
-    local vis = listVisible()
-    local maxOff = math.max(0, n - vis)
+    local maxOff = maxOffset()
     if self.offset > maxOff then self.offset = maxOff end
     self.bar:SetMinMaxValues(0, maxOff)
     self.bar:SetShown(maxOff > 0)
+    local vis = listVisible()
     for i = vis + 1, #self.rows do self.rows[i]:Hide() end
+    local y = 0
     for i = 1, vis do
         local r = self.rows[i]
         local e = self.data[i + self.offset]
         if e then
             r.entry = e
             r.icon:SetTexture(e.icon or 134400)
-            local strip = e.header or e.back or e.rankGroup
+            -- rank headers are taller rounded pills; the rows stack down from the top
+            local rank = e.rankGroup and true or false
+            local strip = e.header or e.back
+            local h = rowH(e)
+            r:ClearAllPoints(); r:SetHeight(h); r:SetPoint("TOPLEFT", 0, -y); r:SetPoint("RIGHT", list.bar, "LEFT", -2, 0)
+            y = y + h
             r.hbg:SetShown(strip and true or false); r.hbar:SetShown(strip and true or false); r.hline:SetShown(strip and true or false)
-            r.icon:ClearAllPoints(); r.icon:SetPoint("LEFT", (e.indent and 12 or 0) + (strip and 5 or 0), 0)
+            r.pill:SetShown(rank)
+            r.text:SetFontObject(rank and ns.fontBig or ns.font)
+            r.icon:SetSize(rank and 20 or ROW_H - 2, rank and 20 or ROW_H - 2)
+            r.icon:ClearAllPoints(); r.icon:SetPoint("LEFT", (e.indent and 12 or 0) + (rank and 9 or (strip and 5 or 0)), 0)
             if e.back then r.icon:SetTexCoord(0, 1, 0, 1); r.icon:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3])
             else r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92); r.icon:SetVertexColor(1, 1, 1) end
             if r.band then r.band:Hide() end
@@ -415,6 +445,8 @@ local function buildList(parent)
         r.hline = r:CreateTexture(nil, "BORDER"); r.hline:SetPoint("BOTTOMLEFT"); r.hline:SetPoint("BOTTOMRIGHT"); r.hline:SetHeight(1)
         r.hline:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.35); r.hline:Hide()
         r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        -- rank headers: a rounded dark pill behind the row (the same look as the profession bar)
+        r.pill = ns.Pill(r, "fill", "BACKGROUND", 0):Follow(r, 0, 0); r.pill:SetColor(0.05, 0.07, 0.09, 0.96); r.pill:Hide()
         -- profession badge: one icon (+n when several use it); hover lists them all
         local pb = CreateFrame("Button", nil, r, "BackdropTemplate")
         pb:SetSize(16, 16); pb:SetPoint("RIGHT", -2, 0)
@@ -2474,7 +2506,7 @@ local function build()
         if state.mode == "shopping" then
             local off = list.offset
             rebuild()
-            list.offset = math.min(off or 0, math.max(0, #list.data - listVisible())); list:Refresh()
+            list.offset = math.min(off or 0, maxOffset()); list:Refresh()
         end
         -- redraw the open item in place: same scroll position, maps untouched
         if detail.header:IsShown() and detail.header.itemID then
