@@ -2,6 +2,8 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Profession header outline removed (3.14.39).** The header inside a profession no longer has the cyan border
+  around it.
 - **A taller profession header (3.14.38).** The header inside a profession is now twice as tall (52px): a 40px
   round profession icon, the name in the large title font with the count on its own line underneath, and the
   Alliance and Horde buttons stacked on the right. The list moves down while it shows, and back up on the
