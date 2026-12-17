@@ -2,6 +2,7 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Supplyline 1.0 (official release).** The first official release of Supplyline. Builds 3.14.28 through 3.14.39 were alpha builds.
 - **Profession header outline removed (3.14.39).** The header inside a profession no longer has the cyan border
   around it.
 - **A taller profession header (3.14.38).** The header inside a profession is now twice as tall (52px): a 40px
