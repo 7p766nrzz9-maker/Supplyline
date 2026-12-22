@@ -2,7 +2,9 @@
 local _, ns = ...
 
 local ROW_H = 18
+local CHECK = 14
 local frame, rows = nil, {}
+local wasDone = {}   -- item -> done last time we looked; the check only pops on the change to done
 
 local function savePoint(f, key)
     local point, _, rel, x, y = f:GetPoint()
@@ -39,6 +41,10 @@ local function makeRow(i)
     r.icon:SetSize(ROW_H - 2, ROW_H - 2)
     r.icon:SetPoint("LEFT")
     r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    -- completion: a green check circle on the right, which pops in when the count is reached
+    r.check = r:CreateTexture(nil, "OVERLAY")
+    r.check:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\CheckCircle")
+    r.check:SetSize(CHECK, CHECK); r.check:SetPoint("RIGHT", 0, 0); r.check:Hide()
     r.count = r:CreateFontString(nil, "OVERLAY")
     r.count:SetFontObject(ns.fontWorld or ns.font)
     r.count:SetPoint("RIGHT")
@@ -130,9 +136,13 @@ function ns.UpdateTracker()
         r.name:SetText((mk and ns.KeyIcon(mk, 11) or "") .. ns.ItemColored(e.id))
         local txt = string.format("%d/%d", math.min(e.have, e.need), e.need)
         r.count:SetText(e.done and ns.Green(txt) or txt)
+        r.count:ClearAllPoints(); r.count:SetPoint("RIGHT", e.done and -(CHECK + 4) or 0, 0)
+        r.check:SetShown(e.done)
+        if e.done and wasDone[e.id] == false then ns.SpringPop(r.check, 0.5, 1.18, 0.22) end
+        wasDone[e.id] = e.done
         r.icon:SetDesaturated(e.done)
         local pct = e.need > 0 and math.min(1, e.have / e.need) or 1
-        r.fill:SetWidth(math.max(1, barMax * pct))
+        ns.EaseWidth(r.fill, barMax * pct, e.id)
         if e.done then
             r.fill:SetColorTexture(0.25, 0.95, 0.45, 0.9)
         else

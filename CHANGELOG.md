@@ -2,6 +2,60 @@
 
 Newest first. The version number is in `Supplyline.toc`.
 
+- **Supplyline 1.1 (official release).** Everything since 1.0.1, which was tested as builds 1.0.2,
+  1.1.0 and 1.1.1. This release adds four textures in `Media/UI`: restart the game fully, not just
+  `/reload`, the first time.
+  - **Combo routes.** With both Mining and Herbalism, one loop covers ore and herbs (the "Mining + Herb"
+    switch in a reagent's Farming Route). Ore shows cyan and herbs emerald on the route window, the minimap
+    and the browser map, and the zone's estimate counts both: "Mining + Herb · ~94g/hr".
+  - **Auto-chain the next goal.** When the route's reagent reaches its shopping-list amount, a card on the
+    route map shows "20/20 Thorium Ore" and a "Switch → Mithril Ore" button for the next item still to get.
+    Close it to keep going.
+  - **Respawn-aware pacing.** A small three-part strip on the route footer (emerald, cyan, amber) compares
+    your lap time with the respawn estimate. Amber means "Ahead of spawns · Widen loop". Hover for the
+    numbers. Updated with the gold line once a second, no extra timers.
+  - **Top Craft → Sell.** A Home card with the three known recipes that make the most profit on the
+    auction house: reagent cost against the sale price after the 5% cut. Click one to open the recipe.
+  - **Personal Run History.** Finished runs (3+ minutes or 3+ items) are saved, up to the last 50. Home
+    shows zone, real gold an hour and duration, with a chart of your recent runs; switch between most
+    recent and best.
+  - **Learn At Your Level.** Open a profession in the Recipes tab and a new section at the top lists every
+    recipe your skill allows that you don't know yet, grouped by where you get it: From A Trainer (with the
+    fee), From A Vendor, Drops (with the drop chance), Quests, Reputation, and Not Available To You Yet.
+    Vendors and drops are sorted under small zone headings, and Enchanting names drop the "Enchant"
+    prefix so nothing is cut off. Click a recipe for the full details and a waypoint. Open your profession window once so
+    recipes you already know are left out.
+  - **Azeroth Commerce Authority recipes marked.** Every recipe bought with Merchant's Favor carries an
+    "ACA" tag in recipe lists (Horde characters see "DSL" for Durotar Supply and Logistics), has its own
+    group in Learn At Your Level with the Favor it costs, and its source section is titled with the
+    faction's name.
+  - **Rank headers never cut off.** Your skill now sits on the right ("You 265  ·  118") instead of
+    "(you: …)" after the range, and any header that still doesn't fit steps down a font size.
+  - **Contested zone memory.** Supplyline remembers, for 48 hours, how many node spots on your routes stood
+    empty in each zone. A zone where half or more were empty shows "High traffic" in Farming Route rankings
+    and on Home, and the best quiet zone below it shows "Quiet backup". Nothing is hidden or blocked.
+  - **Border beam.** The recommended box (Buy or Farm) has a soft cyan streak sweeping along its top
+    border every 3.2 seconds. It follows the recommendation and stops when the box isn't showing.
+  - **Rolling gold counter.** The route footer's gold an hour and earned value roll to each new number
+    over 0.3 seconds instead of jumping. They snap when the window has just opened.
+  - **Toast pills.** Small notes stack above the route footer: "+1 Thorium Ore · 20s" when you gather,
+    a green "20/20 Thorium Ore Complete" when a goal is reached, and "Lap 3 complete · 4:12" each lap.
+    Up to three at a time; each fades out after about 2.4 seconds and the rest slide into its place.
+  - **Gradient sparklines.** Charts on Home, the route footer and the session history have a soft cyan
+    fill under the line and a small glowing dot on the newest point, and fade in when they appear.
+  - **Grouped Quick-Jump.** `/sl find` sorts results under RECENT, REAGENTS, RECIPES and ZONES / ROUTES
+    (recipes are new: click one to open it), and a cyan bar glides to the row you pick with Up/Down. The
+    window grows or shrinks to fit the results. Enter opens, Esc closes.
+  - **Micro-interactions.** Small animations that play when something happens, and stop when it's done:
+    the POV | Map switch slides its cyan pill across; the route's next node has a slowly turning dashed ring
+    that breathes, and drops into place with a ripple whenever the target changes; setting a waypoint drops its
+    pin on the browser map with a ripple; a finished line in the tracker or the Shopping list gets a green check
+    that pops in; the sound switch glides and turns solid cyan, and the route window's padlock bounces and
+    changes colour; search boxes (the browser and `/sl find`) light a cyan ring while you type; skill bars on
+    Home and the tracker's progress bars ease to their new length; switching tabs fades the new tab in with a
+    small upward settle; and map pin hover cards fade in (moving straight from pin to pin doesn't blink). Four new
+    textures in `Media/UI` (DashRing, RippleRing, CheckCircle, SearchGlow): restart the game fully, not just
+    `/reload`, the first time.
 - **Rank headers (1.0.1).** Apprentice, Journeyman, Expert and Artisan are now rounded header bars with the larger title font. They are taller than a row and easier to click, and each still opens and closes its group.
 - **Supplyline 1.0 (official release).** The first official release of Supplyline. Builds 3.14.28 through 3.14.39 were alpha builds.
 - **Profession header outline removed (3.14.39).** The header inside a profession no longer has the cyan border

@@ -27,6 +27,8 @@ local DEFAULTS = {
     nodeStats = {},       -- [uiMap][xxxyyy] = { times a node was there, times it wasn't }
     routeHistory = {},    -- ["item:map"] = { secs, value, nodes } of your farming sessions
     recentJump = {},      -- last 5 items or zones looked up / routed
+    runHistory = {},      -- your last 50 finished farming runs, newest first (Personal Run History)
+    zoneTraffic = {},     -- [uiMap][hour] = { nodes found, nodes empty } over the last 48 hours (Contested Zone Memory)
 }
 
 local function copyDefaults(dst, src)
@@ -518,6 +520,91 @@ function ns.AnimateOpen(frame)
     frame._openAnim:Play()
 end
 
+-- smooth progress bars: ease a bar texture's width to `target` over 0.25s (eased out). A bar that's new
+-- to this `key` (another skill, another item) grows in from empty. The driver lives on the bar's parent,
+-- so it only runs while the bar can be seen, and clears itself when the bar arrives.
+function ns.EaseWidth(tex, target, key, dur)
+    target = math.max(1, target or 1)
+    local parent = tex:GetParent()
+    if not parent or not parent.GetObjectType then tex:SetWidth(target); return end
+    local st = tex._ease
+    if not st then
+        st = { cur = tex:GetWidth() or 0 }
+        st.drv = CreateFrame("Frame", nil, parent)
+        tex._ease = st
+    end
+    if st.key ~= key then st.key = key; st.cur = 1 end
+    if not st.cur or st.cur <= 0 then st.cur = 1 end
+    st.from, st.to, st.k, st.dur = st.cur, target, 0, dur or 0.25
+    if math.abs(st.to - st.from) < 0.5 then
+        st.cur = target; tex:SetWidth(target); st.drv:SetScript("OnUpdate", nil); return
+    end
+    tex:SetWidth(math.max(1, st.from))
+    st.drv:SetScript("OnUpdate", function(self, el)
+        st.k = math.min(1, st.k + (el or 0.016) / st.dur)
+        local e = 1 - (1 - st.k) ^ 3
+        st.cur = st.from + (st.to - st.from) * e
+        tex:SetWidth(math.max(1, st.cur))
+        if st.k >= 1 then st.cur = st.to; self:SetScript("OnUpdate", nil) end
+    end)
+end
+
+-- one-shot spring pop: scales from `from` up past full size to `peak`, then settles at 1.
+-- A native AnimationGroup built once per region; nothing runs after it finishes.
+function ns.SpringPop(region, from, peak, dur)
+    if not region or not region.CreateAnimationGroup then return end
+    from, peak, dur = from or 0.5, peak or 1.18, dur or 0.22
+    if not region._spring then
+        local ag = region:CreateAnimationGroup()
+        local s0 = ag:CreateAnimation("Scale"); s0:SetOrder(1); s0:SetDuration(0)
+        local s1 = ag:CreateAnimation("Scale"); s1:SetOrder(2); s1:SetSmoothing("OUT")
+        local s2 = ag:CreateAnimation("Scale"); s2:SetOrder(3); s2:SetSmoothing("IN_OUT")
+        for _, a in ipairs({ s0, s1, s2 }) do if a.SetOrigin then a:SetOrigin("CENTER", 0, 0) end end
+        region._spring = { ag = ag, s0 = s0, s1 = s1, s2 = s2 }
+    end
+    local sp = region._spring
+    sp.s0:SetScale(from, from)
+    sp.s1:SetScale(peak / from, peak / from); sp.s1:SetDuration(dur * 0.64)
+    sp.s2:SetScale(1 / peak, 1 / peak); sp.s2:SetDuration(dur * 0.36)
+    sp.ag:Stop(); sp.ag:Play()
+end
+
+-- one-shot drop: the region falls `dy` px into place and settles (map pins, the route's next node)
+function ns.PinDrop(region, dy, dur)
+    if not region or not region.CreateAnimationGroup then return end
+    dy, dur = dy or 10, dur or 0.22
+    if not region._drop then
+        local ag = region:CreateAnimationGroup()
+        local up = ag:CreateAnimation("Translation"); up:SetOrder(1); up:SetDuration(0)
+        local down = ag:CreateAnimation("Translation"); down:SetOrder(2); down:SetSmoothing("OUT")
+        region._drop = { ag = ag, up = up, down = down }
+    end
+    local d = region._drop
+    d.up:SetOffset(0, dy); d.down:SetOffset(0, -dy); d.down:SetDuration(dur)
+    d.ag:Stop(); d.ag:Play()
+end
+
+-- one-shot ripple: a cyan ring (RippleRing) that grows from 0.4x to 1.8x of `size` and fades, then hides
+function ns.MakeRipple(parent, layer, sub)
+    local t = parent:CreateTexture(nil, layer or "ARTWORK", nil, sub or 0)
+    t:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\RippleRing")
+    t:Hide()
+    if t.CreateAnimationGroup then
+        local ag = t:CreateAnimationGroup()
+        local s0 = ag:CreateAnimation("Scale"); s0:SetOrder(1); s0:SetDuration(0); s0:SetScale(0.4, 0.4)
+        local s1 = ag:CreateAnimation("Scale"); s1:SetOrder(2); s1:SetDuration(0.45); s1:SetScale(4.5, 4.5); s1:SetSmoothing("OUT")
+        local a1 = ag:CreateAnimation("Alpha"); a1:SetOrder(2); a1:SetDuration(0.45); a1:SetFromAlpha(0.9); a1:SetToAlpha(0)
+        for _, a in ipairs({ s0, s1 }) do if a.SetOrigin then a:SetOrigin("CENTER", 0, 0) end end
+        ag:SetScript("OnFinished", function() t:Hide() end)
+        t.anim = ag
+    end
+    function t:Fire(anchor, size)
+        self:ClearAllPoints(); self:SetPoint("CENTER", anchor, "CENTER"); self:SetSize(size or 28, size or 28)
+        if self.anim then self.anim:Stop(); self:Show(); self.anim:Play() end
+    end
+    return t
+end
+
 -- smooth wheel-scroll damping (zero idle CPU)
 function ns.SmoothScroll(sf, bar, step)
     step = step or 44
@@ -550,13 +637,39 @@ function ns.SmoothScroll(sf, bar, step)
 end
 
 -- lightweight cyan sparkline using CreateLine
+-- a vertical gradient from (r,g,b,a0) at the bottom to (r,g,b,a1) at the top
+local function vGradient(t, r, g, b, a0, a1)
+    if t.SetGradient and CreateColor then
+        t:SetGradient("VERTICAL", CreateColor(r, g, b, a0), CreateColor(r, g, b, a1))
+    elseif t.SetGradientAlpha then
+        t:SetGradientAlpha("VERTICAL", r, g, b, a0, r, g, b, a1)
+    end
+end
+ns.VGradient = vGradient
+
+-- sparkline: a cyan line over a soft area fill (~30% under the line fading to nothing at the baseline),
+-- with a small glowing dot on the newest point. Fades in when it first appears.
+local SPARK_COL_W = 2     -- width of each area-fill column, in pixels
 function ns.Sparkline(parent, w, h)
     local f = CreateFrame("Frame", nil, parent)
     f:SetSize(w, h)
-    f.lines = {}
+    f.lines, f.cols = {}, {}
+    f.glow = f:CreateTexture(nil, "OVERLAY", nil, 1)
+    f.glow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\RadialGlow"); f.glow:SetSize(10, 10); f.glow:Hide()
+    f.dot = f:CreateTexture(nil, "OVERLAY", nil, 2)
+    f.dot:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\PillDisc"); f.dot:SetSize(4, 4); f.dot:Hide()
+    if f.CreateAnimationGroup then
+        local ag = f:CreateAnimationGroup()
+        local a = ag:CreateAnimation("Alpha"); a:SetFromAlpha(0); a:SetToAlpha(1); a:SetDuration(0.18); a:SetSmoothing("OUT")
+        f.fadeIn = ag
+    end
+    f:SetScript("OnHide", function(self) if self.fadeIn then self.fadeIn:Stop() end end)
     function f:SetValues(vals, color)
         for _, l in ipairs(self.lines) do l:Hide() end
+        for _, t in ipairs(self.cols) do t:Hide() end
+        self.dot:Hide(); self.glow:Hide()
         if not vals or #vals < 2 then self:Hide(); return end
+        local wasShown = self:IsShown()
         local lo, hi = vals[1], vals[1]
         for i = 2, #vals do
             if vals[i] < lo then lo = vals[i] end
@@ -578,7 +691,31 @@ function ns.Sparkline(parent, w, h)
             l:SetEndPoint("BOTTOMLEFT", self, x2, y2)
             l:Show()
         end
+        -- the area fill: narrow columns from the baseline up to the line, each a vertical gradient
+        local n = math.max(1, math.floor(cw / SPARK_COL_W))
+        for j = 1, n do
+            local t = self.cols[j]
+            if not t then t = self:CreateTexture(nil, "BACKGROUND", nil, 1); t:SetColorTexture(1, 1, 1, 1); self.cols[j] = t end
+            local x = (j - 0.5) * cw / n
+            local pos = x / cw * (#vals - 1)
+            local i = math.min(#vals - 1, math.floor(pos) + 1)
+            local fr = pos - (i - 1)
+            local v = vals[i] + (vals[i + 1] - vals[i]) * fr
+            local y = 2 + ((v - lo) / span) * (ch - 4)
+            t:ClearAllPoints()
+            t:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", (j - 1) * cw / n, 0)
+            t:SetSize(cw / n + 0.2, math.max(0.5, y))
+            vGradient(t, c[1], c[2], c[3], 0, 0.30)
+            t:Show()
+        end
+        -- the newest point: a small dot with a soft glow
+        local ey = 2 + ((vals[#vals] - lo) / span) * (ch - 4)
+        self.dot:ClearAllPoints(); self.dot:SetPoint("CENTER", self, "BOTTOMLEFT", cw, ey)
+        self.dot:SetVertexColor(c[1], c[2], c[3], 1); self.dot:Show()
+        self.glow:ClearAllPoints(); self.glow:SetPoint("CENTER", self.dot, "CENTER")
+        self.glow:SetVertexColor(c[1], c[2], c[3], 0.6); self.glow:Show()
         self:Show()
+        if not wasShown and self.fadeIn and self:IsVisible() then self.fadeIn:Stop(); self.fadeIn:Play() end
     end
     f:Hide()
     return f
@@ -596,6 +733,19 @@ function ns.ShowPinTip(owner, anchor, accentColor, lines)
         pinTip.bar = pinTip:CreateTexture(nil, "ARTWORK")
         pinTip.bar:SetPoint("TOPLEFT", 1, -1); pinTip.bar:SetPoint("BOTTOMLEFT", 1, 1); pinTip.bar:SetWidth(2)
         pinTip.rows = {}
+        -- a calm 0.09s fade-in. Moving straight from one pin to the next (within 0.15s) skips the fade,
+        -- so sweeping across a dense cluster doesn't blink.
+        if pinTip.CreateAnimationGroup then
+            local ag = pinTip:CreateAnimationGroup()
+            local a = ag:CreateAnimation("Alpha"); a:SetFromAlpha(0); a:SetToAlpha(1); a:SetDuration(0.09); a:SetSmoothing("OUT")
+            ag:SetScript("OnFinished", function() pinTip:SetAlpha(1) end)
+            pinTip.fadeIn = ag
+        end
+        pinTip:SetScript("OnHide", function(self)
+            if self.fadeIn then self.fadeIn:Stop() end
+            self:SetAlpha(1)
+            self.hiddenAt = GetTime and GetTime() or 0
+        end)
     end
     local ac = accentColor or ns.T.accent
     pinTip.bar:SetColorTexture(ac[1], ac[2], ac[3], 1)
@@ -626,7 +776,12 @@ function ns.ShowPinTip(owner, anchor, accentColor, lines)
     if anchor == "ANCHOR_LEFT" then pinTip:SetPoint("TOPRIGHT", owner, "TOPLEFT", -6, 0)
     elseif anchor == "ANCHOR_TOP" then pinTip:SetPoint("BOTTOMLEFT", owner, "TOPLEFT", 0, 6)
     else pinTip:SetPoint("TOPLEFT", owner, "TOPRIGHT", 6, 0) end
+    local fresh = not pinTip:IsShown()
+    local now = GetTime and GetTime() or 0
     pinTip:Show()
+    if fresh and pinTip.fadeIn and not (pinTip.hiddenAt and now - pinTip.hiddenAt < 0.15) then
+        pinTip.fadeIn:Stop(); pinTip.fadeIn:Play()
+    end
 end
 function ns.HidePinTip()
     if pinTip then pinTip:Hide() end
@@ -740,15 +895,17 @@ function ns.Switch(parent, w, h, onClick)
         local pad = 2
         local x = math.floor(pad + (w - tsz - pad * 2) * k + 0.5)
         thumb:ClearAllPoints(); thumb:SetPoint("LEFT", b, "LEFT", x, 0)
-        pill:SetFill(0.11 + (0.03 - 0.11) * k, 0.12 + (0.25 - 0.12) * k, 0.14 + (0.34 - 0.14) * k, 1)
+        pill:SetFill(0.11 + (A[1] - 0.11) * k, 0.12 + (A[2] - 0.12) * k, 0.14 + (A[3] - 0.14) * k, 1)
         pill:SetEdge(BD[1] + (A[1] - BD[1]) * k, BD[2] + (A[2] - BD[2]) * k, BD[3] + (A[3] - BD[3]) * k, 1)
     end
     local drv = CreateFrame("Frame", nil, b)
     local function step(_, el)
         if amt ~= want then
-            local s = (el or 0.016) / 0.10
+            local s = (el or 0.016) / 0.14   -- 0.14s glide, eased out in both directions
             amt = want > amt and math.min(want, amt + s) or math.max(want, amt - s)
-            paint(amt * (2 - amt))
+            local e = want == 1 and amt or (1 - amt)
+            e = 1 - (1 - e) * (1 - e)
+            paint(want == 1 and e or (1 - e))
         end
         if amt == want then drv:SetScript("OnUpdate", nil) end
     end
@@ -759,6 +916,7 @@ function ns.Switch(parent, w, h, onClick)
         else drv:SetScript("OnUpdate", step) end
     end
     b:SetScript("OnHide", function() amt = want; paint(amt); drv:SetScript("OnUpdate", nil) end)
+    b._drv = drv
     b:SetChecked(false, true)
     if onClick then b:SetScript("OnClick", onClick) end
     return b
@@ -1024,10 +1182,24 @@ function ns.SearchBubble(eb)
     glow:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\ShadeV")   -- baked fade: strongest at the line
     glow:SetVertexColor(A[1], A[2], A[3], 0.12)
 
+    -- focus ring: a soft cyan outline round the whole field, shown only while you type in it.
+    -- Nine-sliced so its rounded corners stay round at any width; the stroke sits 12-15px in from
+    -- the texture's edge, so the ring is the field grown 15px each way.
+    local ring = eb:CreateTexture(nil, "BACKGROUND", nil, -1)
+    ring:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\SearchGlow")
+    ring:SetPoint("TOPLEFT", -15, 15); ring:SetPoint("BOTTOMRIGHT", 15, -15)
+    if ring.SetTextureSliceMargins then
+        ring:SetTextureSliceMargins(28, 28, 28, 28)
+        if ring.SetTextureSliceMode then ring:SetTextureSliceMode(0) end   -- 0 = stretched middles
+    end
+    ring:SetAlpha(0)
+    eb.focusRing = ring
+
     local icon = eb:CreateTexture(nil, "OVERLAY")
     icon:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\Search")
     icon:SetPoint("LEFT", 2, 0)
-    icon:SetVertexColor(A[1], A[2], A[3], 1)
+    local DIM = ns.T.dim
+    icon:SetVertexColor(DIM[1], DIM[2], DIM[3], 1)
     eb.bigIcon = icon
     local iconSize = h * 0.62
     icon:SetSize(iconSize, iconSize)
@@ -1045,6 +1217,7 @@ function ns.SearchBubble(eb)
     if type(eb.clearButton) == "table" then eb.clearButton:ClearAllPoints(); eb.clearButton:SetPoint("RIGHT", -2, 0) end
 
     local p, DUR = 0, 0.15
+    local fp = 0   -- focus only: the ring and the magnifier's colour (hovering alone doesn't light them)
     local function backOut(x) local c = 2.2; x = x - 1; return 1 + (c + 1) * x * x * x + c * x * x end
     -- the same springy pop as before: the field swells outward a few pixels with a little overshoot,
     -- the underline thickens and brightens, a cyan wash rises and the magnifier grows
@@ -1059,6 +1232,11 @@ function ns.SearchBubble(eb)
         icon:SetSize(iconSize * (1 + 0.18 * k), iconSize * (1 + 0.18 * k))
     end
     local drv = CreateFrame("Frame", nil, eb)
+    local function paintFocus(k)
+        local e = k * (2 - k)
+        ring:SetAlpha(0.85 * e)
+        icon:SetVertexColor(DIM[1] + (A[1] - DIM[1]) * e, DIM[2] + (A[2] - DIM[2]) * e, DIM[3] + (A[3] - DIM[3]) * e, 1)
+    end
     local function stepBubble(_, el)
         local up = eb:IsMouseOver() or eb:HasFocus()
         local np = math.max(0, math.min(1, p + (up and 1 or -1) * (el or 0.016) / DUR))
@@ -1066,7 +1244,12 @@ function ns.SearchBubble(eb)
             p = np
             apply(up and backOut(p) or (p * p * (3 - 2 * p)), p)
         end
-        if (up and p >= 1) or (not up and p <= 0) then drv:SetScript("OnUpdate", nil) end
+        local fo = eb:HasFocus() and true or false
+        local nf = math.max(0, math.min(1, fp + (fo and 1 or -1) * (el or 0.016) / DUR))
+        if nf ~= fp then fp = nf; paintFocus(fp) end
+        local settledP = (up and p >= 1) or (not up and p <= 0)
+        local settledF = (fo and fp >= 1) or (not fo and fp <= 0)
+        if settledP and settledF then drv:SetScript("OnUpdate", nil) end
     end
     local function wakeBubble() drv:SetScript("OnUpdate", stepBubble) end
     eb:HookScript("OnEnter", wakeBubble)
@@ -1074,7 +1257,7 @@ function ns.SearchBubble(eb)
     eb:HookScript("OnEditFocusGained", wakeBubble)
     eb:HookScript("OnEditFocusLost", wakeBubble)
     eb:HookScript("OnShow", wakeBubble)
-    apply(0, 0)
+    apply(0, 0); paintFocus(0)
 end
 
 -- every overlay piece of a classic zone map (explored or not), drawn over the base map art so
@@ -1174,10 +1357,15 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Waypoints and map
 ----------------------------------------------------------------------------------------------------
+-- every waypoint drops its pin on the browser map (when that zone shows there)
+local function dropPin(mapID, x, y)
+    if ns.MiniMap and ns.MiniMap.DropAt then ns.MiniMap:DropAt(mapID, x, y) end
+end
 function ns.SetWaypoint(mapID, x, y, title)
     if TomTom and TomTom.AddWaypoint then
         TomTom:AddWaypoint(mapID, x, y, { title = title, persistent = false })
         ns.PlayUISound("waypoint")
+        dropPin(mapID, x, y)
         return true
     end
     if C_Map and C_Map.CanSetUserWaypointOnMap and C_Map.CanSetUserWaypointOnMap(mapID) and UiMapPoint then
@@ -1185,6 +1373,7 @@ function ns.SetWaypoint(mapID, x, y, title)
         if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then C_SuperTrack.SetSuperTrackedUserWaypoint(true) end
         ns.PlayUISound("waypoint")
         ns.Print(string.format("Waypoint: %s %.1f, %.1f (%s)", title or "", x * 100, y * 100, ns.ZoneName(mapID)))
+        dropPin(mapID, x, y)
         return true
     end
     ns.Print("Can't place a waypoint on that map.")
@@ -1430,7 +1619,7 @@ function ns.ShowQuickJump()
     if not qj then
         qj = CreateFrame("Frame", "SupplylineQuickJump", UIParent, "BackdropTemplate")
         qj:SetSize(440, 344)
-        qj:SetPoint("CENTER", 0, 80)
+        qj:SetPoint("TOP", UIParent, "CENTER", 0, 252)   -- its top stays put as the results grow or shrink
         qj:SetFrameStrata("DIALOG")
         qj:SetMovable(true); qj:EnableMouse(true); qj:RegisterForDrag("LeftButton")
         qj:SetScript("OnDragStart", qj.StartMoving)
@@ -1459,21 +1648,53 @@ function ns.ShowQuickJump()
         qj.hint:SetPoint("RIGHT", -16, 0)
         qj.hint:SetJustifyH("LEFT")
 
-        qj.rows, qj.sel, qj.count = {}, 0, 0
-        local function updateSel()
-            for i = 1, 8 do
-                local r = qj.rows[i]
-                if r and r.selBg then r.selBg:SetShown(i == qj.sel and r:IsShown()) end
+        -- grouped results: muted uppercase section headers (RECENT, REAGENTS, RECIPES, ZONES / ROUTES) over
+        -- the rows; one cyan bar glides to the row picked with Up/Down (0.09s, then the driver stops)
+        local ROW_H, HEAD_H, TOP, MAX_ROWS = 26, 18, -96, 10
+        qj.rows, qj.heads, qj.sel, qj.count, qj.pick = {}, {}, 0, 0, {}
+        qj.selBar = CreateFrame("Frame", nil, qj)
+        qj.selBar:SetFrameLevel(qj:GetFrameLevel() + 1)
+        qj.selBar:SetSize(412, ROW_H)
+        qj.selBar.pill = ns.BorderPill(qj.selBar, "BACKGROUND", 0):Follow(qj.selBar)
+        qj.selBar.pill:SetFill(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.13)
+        qj.selBar.pill:SetEdge(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.85)
+        qj.selBar:Hide()
+        local glide = { y = nil, from = 0, to = 0, k = 1 }
+        local glideDrv = CreateFrame("Frame", nil, qj)
+        qj.glideDrv = glideDrv
+        local function placeBar(y) qj.selBar:ClearAllPoints(); qj.selBar:SetPoint("TOPLEFT", qj, "TOPLEFT", 14, math.floor(y + 0.5)) end
+        glideDrv:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+        local function updateSel(instant)
+            local r = qj.pick[qj.sel]
+            if not (r and r:IsShown()) then qj.selBar:Hide(); glideDrv:SetScript("OnUpdate", nil); return end
+            local ty = r.y
+            if instant or not qj.selBar:IsShown() or glide.y == nil or not qj:IsVisible() then
+                glide.y, glide.k = ty, 1; placeBar(ty); qj.selBar:Show(); glideDrv:SetScript("OnUpdate", nil); return
             end
+            glide.from, glide.to, glide.k = glide.y, ty, 0
+            glideDrv:SetScript("OnUpdate", function(self, el)
+                glide.k = math.min(1, glide.k + (el or 0.016) / 0.09)
+                local e = 1 - (1 - glide.k) ^ 3
+                glide.y = glide.from + (glide.to - glide.from) * e
+                placeBar(glide.y)
+                if glide.k >= 1 then self:SetScript("OnUpdate", nil) end
+            end)
+        end
+        qj.UpdateSel = updateSel
+        local function getHead(i)
+            local h = qj.heads[i]
+            if not h then
+                h = qj:CreateFontString(nil, "OVERLAY"); h:SetFontObject(ns.fontMicro or ns.font); h:SetJustifyH("LEFT")
+                h:SetTextColor(0.55, 0.58, 0.63, 1)
+                qj.heads[i] = h
+            end
+            return h
         end
         local function makeRow(i)
             local r = CreateFrame("Button", nil, qj)
-            r:SetSize(412, 28)
-            r:SetPoint("TOPLEFT", 14, -96 - (i - 1) * 29)
-            r.bg = ns.Pill(r, "fill", "HIGHLIGHT"):Follow(r, 0, 0); r.bg:SetColor(1, 1, 1, 0.08)
-            r.selBg = ns.Pill(r, "fill", "BACKGROUND"):Follow(r, 0, 0)     -- the row picked with Up/Down
-            r.selBg:SetColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.16)
-            r.selBg:Hide()
+            r:SetSize(412, ROW_H)
+            r:SetFrameLevel(qj:GetFrameLevel() + 2)
+            r.bg = ns.Pill(r, "fill", "HIGHLIGHT"):Follow(r, 0, 0); r.bg:SetColor(1, 1, 1, 0.06)
             r.txt = r:CreateFontString(nil, "OVERLAY"); r.txt:SetFontObject(ns.font)
             r.txt:SetPoint("LEFT", 8, 0); r.txt:SetPoint("RIGHT", -130, 0); r.txt:SetJustifyH("LEFT"); r.txt:SetWordWrap(false)
             r.btnRoute = ns.FlatButton(r, "Route", 56, 20, function()
@@ -1484,85 +1705,119 @@ function ns.ShowQuickJump()
                 if r.itemID then ns.RecordRecent("item", r.itemID); ns.AddToList(r.itemID, 1); ns.Print("Added " .. ns.ItemName(r.itemID) .. " \195\1511 to your shopping list.") end
             end)
             r.btnTrack:SetPoint("RIGHT", -2, 0)
-            r:SetScript("OnEnter", function() qj.sel = i; updateSel() end)
+            r:SetScript("OnEnter", function(self) if self.pickIndex then qj.sel = self.pickIndex; updateSel() end end)
             r:SetScript("OnClick", function()
                 if r.itemID then ns.RecordRecent("item", r.itemID); ns.ShowItem(r.itemID); qj:Hide()
+                elseif r.spellID then
+                    if ns.ToggleBrowser then ns.ToggleBrowser(true) end
+                    if ns.SetMode then ns.SetMode("recipes") end
+                    if ns.ShowRecipe then ns.ShowRecipe(r.spellID) end
+                    qj:Hide()
                 elseif r.mapID then ns.RecordRecent("zone", r.mapID); ns.OpenMap(r.mapID); qj:Hide() end
             end)
             qj.rows[i] = r
             return r
         end
 
+        local function zoneName(z) return type(z) == "string" and z or (type(z) == "table" and z[1]) or nil end
         function qj.Filter(text)
             local q = (text or ""):lower():match("^%s*(.-)%s*$")
-            local matches = {}
-            if q ~= "" then
-                for id, it in pairs(ns.Data.items or {}) do
-                    if it[1] and it[1]:lower():find(q, 1, true) then
-                        matches[#matches + 1] = { itemID = id, name = it[1], sort = (it[1]:lower():find(q, 1, true) == 1) and 0 or 1 }
-                    end
+            local groups = { { head = "RECENT", rows = {} }, { head = "REAGENTS", rows = {} },
+                             { head = "RECIPES", rows = {} }, { head = "ZONES / ROUTES", rows = {} } }
+            local seen = {}
+            local function hit(name) return q == "" or (name and name:lower():find(q, 1, true)) end
+            -- recent: the last 5 items or zones you opened (only the ones that match what you typed)
+            for _, entry in ipairs(type(SupplylineDB and SupplylineDB.recentJump) == "table" and SupplylineDB.recentJump or {}) do
+                local it = entry.itemID and ns.Data.items and ns.Data.items[entry.itemID]
+                local zn = entry.mapID and ns.Data.zones and zoneName(ns.Data.zones[entry.mapID])
+                if it and hit(it[1]) then
+                    table.insert(groups[1].rows, { itemID = entry.itemID, name = it[1] }); seen["i" .. entry.itemID] = true
+                elseif zn and hit(zn) then
+                    table.insert(groups[1].rows, { mapID = entry.mapID, name = zn }); seen["z" .. entry.mapID] = true
                 end
-                table.sort(matches, function(a, b)
-                    if a.sort ~= b.sort then return a.sort < b.sort end
-                    return a.name < b.name
-                end)
-                if #matches < 8 then
-                    for mid, z in pairs(ns.Data.zones or {}) do
-                        local zn = type(z) == "string" and z or (type(z) == "table" and z[1])
-                        if zn and zn:lower():find(q, 1, true) then
-                            matches[#matches + 1] = { mapID = mid, name = zn }
-                            if #matches >= 8 then break end
+                if #groups[1].rows >= 5 then break end
+            end
+            if q ~= "" then
+                local function collect(src, key, nameOf, into, cap)
+                    local list = {}
+                    for id, v in pairs(src or {}) do
+                        local name = nameOf(v)
+                        if name and not seen[key .. id] then
+                            local at = name:lower():find(q, 1, true)
+                            if at then list[#list + 1] = { id = id, name = name, sort = at == 1 and 0 or 1 } end
                         end
                     end
+                    table.sort(list, function(a, b) if a.sort ~= b.sort then return a.sort < b.sort end return a.name < b.name end)
+                    for i = 1, math.min(cap, #list) do into[#into + 1] = list[i] end
                 end
-                qj.hint:SetText(ns.Gray(#matches > 0 and "Up/Down to pick  -  Enter to open" or "No matching items or zones."))
-            else
-                -- nothing typed: the last 5 items or zones you looked up or farmed
-                for _, entry in ipairs(type(SupplylineDB and SupplylineDB.recentJump) == "table" and SupplylineDB.recentJump or {}) do
-                    if entry.itemID and ns.Data.items and ns.Data.items[entry.itemID] then
-                        matches[#matches + 1] = { itemID = entry.itemID, name = ns.Data.items[entry.itemID][1] }
-                    elseif entry.mapID and ns.Data.zones and ns.Data.zones[entry.mapID] then
-                        matches[#matches + 1] = { mapID = entry.mapID, name = ns.Data.zones[entry.mapID] }
-                    end
-                    if #matches >= 5 then break end
-                end
-                qj.hint:SetText(ns.Gray(#matches > 0 and "Recent (last 5)  -  Up/Down to pick, Enter to open"
-                    or "Type an item or zone name. Up/Down to pick, Enter to open."))
+                local items, recipes, zones = {}, {}, {}
+                collect(ns.Data.items, "i", function(v) return v[1] end, items, 5)
+                collect(ns.Data.recipes, "r", function(v) return v[1] end, recipes, 3)
+                collect(ns.Data.zones, "z", zoneName, zones, 3)
+                for _, m in ipairs(items) do table.insert(groups[2].rows, { itemID = m.id, name = m.name }) end
+                for _, m in ipairs(recipes) do table.insert(groups[3].rows, { spellID = m.id, name = m.name }) end
+                for _, m in ipairs(zones) do table.insert(groups[4].rows, { mapID = m.id, name = m.name }) end
             end
-            qj.count = math.min(#matches, 8)
-            for i = 1, 8 do
-                local m = matches[i]
-                local r = qj.rows[i] or makeRow(i)
-                if m then
-                    r.itemID, r.mapID = m.itemID, m.mapID
-                    if m.itemID then
-                        local mk = ns.ItemSourceKey(m.itemID)
+            -- lay out: header, its rows, next header... at most 10 rows in all
+            for _, h in ipairs(qj.heads) do h:Hide() end
+            local y, ri, hi, total = TOP, 0, 0, 0
+            wipe(qj.pick)
+            for _, g in ipairs(groups) do
+                if #g.rows > 0 and total < MAX_ROWS then
+                    hi = hi + 1
+                    local h = getHead(hi)
+                    if hi > 1 then y = y - 4 end
+                    h:ClearAllPoints(); h:SetPoint("TOPLEFT", qj, "TOPLEFT", 20, y - 4); h:SetText(g.head); h:Show()
+                    y = y - HEAD_H
+                    for _, m in ipairs(g.rows) do
+                        if total >= MAX_ROWS then break end
+                        total = total + 1; ri = ri + 1
+                        local r = qj.rows[ri] or makeRow(ri)
+                        r:ClearAllPoints(); r:SetPoint("TOPLEFT", qj, "TOPLEFT", 14, y); r.y = y
+                        r.itemID, r.mapID, r.spellID = m.itemID, m.mapID, m.spellID
                         r.txt:SetFontObject(ns.font)
-                        r.txt:SetText((mk and ns.KeyIcon(mk, 12) or "") .. ns.ItemColored(m.itemID))
+                        if m.itemID then
+                            local mk = ns.ItemSourceKey(m.itemID)
+                            r.txt:SetText((mk and ns.KeyIcon(mk, 12) or "") .. ns.ItemColored(m.itemID))
+                            r.btnRoute:SetShown(ns.Route and ns.Route.HasNodes(m.itemID) and true or false)
+                            r.btnTrack:Show()
+                        elseif m.spellID then
+                            local rc = ns.Data.recipes[m.spellID]
+                            local pn = rc and ns.PROF and ns.PROF[rc[2]] and ns.PROF[rc[2]].name or ""
+                            r.txt:SetText((rc and rc[4] and ns.QualityText(rc[4], m.name) or m.name) .. ns.Gray("  " .. pn .. (rc and rc[3] and (" " .. rc[3]) or "")))
+                            r.btnRoute:Hide(); r.btnTrack:Hide()
+                        else
+                            r.txt:SetText(ns.Color(ns.ZONE_HEX, m.name))
+                            r.btnRoute:Hide(); r.btnTrack:Hide()
+                        end
                         -- a long name drops to the small font rather than being cut off
-                        if (r.txt:GetStringWidth() or 0) > (r:GetWidth() - 138) then r.txt:SetFontObject(ns.fontMicro or ns.font) end
-                        r.btnRoute:SetShown(ns.Route and ns.Route.HasNodes(m.itemID))
-                        r.btnTrack:Show()
-                    else
-                        r.txt:SetText(ns.Color(ns.ZONE_HEX, m.name) .. ns.Gray("  (Zone)"))
-                        r.btnRoute:Hide(); r.btnTrack:Hide()
+                        if r.txt.IsTruncated and r.txt:IsTruncated() then r.txt:SetFontObject(ns.fontMicro or ns.font) end
+                        r.pickIndex = total
+                        qj.pick[total] = r
+                        r:Show()
+                        y = y - ROW_H
                     end
-                    r:Show()
-                else
-                    r.itemID, r.mapID = nil, nil
-                    r:Hide()
                 end
             end
-            qj.sel = (qj.count > 0) and 1 or 0
-            updateSel()
+            for i = ri + 1, #qj.rows do qj.rows[i].itemID, qj.rows[i].mapID, qj.rows[i].spellID = nil, nil, nil; qj.rows[i]:Hide() end
+            qj.count = total
+            if q == "" then
+                qj.hint:SetText(ns.Gray(total > 0 and "Up/Down to pick  -  Enter to open  -  Esc to close" or "Type an item, recipe or zone name."))
+            else
+                qj.hint:SetText(ns.Gray(total > 0 and "Up/Down to pick  -  Enter to open  -  Esc to close" or "No matching items, recipes or zones."))
+            end
+            -- the window fits what it shows
+            qj:SetHeight(math.max(140, -y + 14))
+            qj.sel = (total > 0) and 1 or 0
+            updateSel(true)
         end
         if qj.eb and qj.eb.HookScript then
             qj.eb:HookScript("OnEscapePressed", function() qj:Hide() end)
             qj.eb:HookScript("OnEnterPressed", function()
-                local r = qj.rows[qj.sel] or qj.rows[1]
+                local r = qj.pick[qj.sel] or qj.pick[1]
                 if r and r:IsShown() then r:Click() end
             end)
-            -- Up/Down move the cyan highlight (edit boxes get arrow keys through OnArrowPressed)
+            -- Up/Down move the cyan bar (edit boxes get arrow keys through OnArrowPressed)
             qj.eb:HookScript("OnArrowPressed", function(_, key)
                 if qj.count == 0 then return end
                 if key == "DOWN" then qj.sel = (qj.sel % qj.count) + 1; updateSel()
