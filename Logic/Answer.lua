@@ -296,6 +296,35 @@ function ns.BestWay(itemID)
 end
 
 ----------------------------------------------------------------------------------------------------
+-- trade-reputation recipes (bought with Merchant's Favor from your faction's trade camp:
+-- the Azeroth Commerce Authority for the Alliance, Durotar Supply and Logistics for the Horde).
+-- returns the favor entry { favor, standing } or nil; cached once per recipe
+local favorOf = {}
+function ns.RecipeFavor(spellID)
+    local v = favorOf[spellID]
+    if v == nil then
+        v = false
+        local rs = D.rsrc and D.rsrc[spellID]
+        for _, item in ipairs(rs and rs[3] or {}) do
+            local ri = D.ritems and D.ritems[item]
+            local src = ri and ri[10]
+            if src and src.favor then v = src.favor; break end
+        end
+        favorOf[spellID] = v
+    end
+    return v or nil
+end
+-- your faction's trade organisation, and its short tag ("ACA" or "DSL")
+function ns.TradeOrg()
+    local me = ns.PlayerFaction and ns.PlayerFaction()
+    local fac = me == "H" and ns.TRADE_REP.H or ns.TRADE_REP.A
+    return fac, (me == "H" and "DSL" or "ACA")
+end
+function ns.FavorTag()
+    local _, tag = ns.TradeOrg()
+    return ns.Gold(tag)
+end
+
 -- the best way for you to learn a recipe
 ----------------------------------------------------------------------------------------------------
 function ns.BestLearn(spellID)
@@ -310,7 +339,7 @@ function ns.BestLearn(spellID)
     if not have then out.req = ns.Red("You don't have " .. profName)
     elseif r[3] and have < r[3] then out.req = ns.Red(string.format("Needs %s %d - you have %d", profName, r[3], have))
     else out.req = ns.Green(string.format("You can learn it (%s %d)", profName, have)) end
-    if rs and rs[2] then out.title, out.detail = "Learned automatically", "Comes with the profession or a skill rank."; return out end
+    if rs and rs[2] then out.kind = "auto"; out.title, out.detail = "Learned automatically", "Comes with the profession or a skill rank."; return out end
     if rs and rs[1] then
         local list = ns.TrainersFor(r[2], r[3], 1)
         local t = list[1]
@@ -319,6 +348,7 @@ function ns.BestLearn(spellID)
             out.title = "Train it at " .. t.npc[1]
             out.detail = (map and ns.ZoneName(map) .. (mine and " (you're here)" or "") or "") .. "  -  " .. ns.Money(rs[1])
             out.action, out.spawns, out.name = "waypoint", t.npc[9], t.npc[1]
+            out.kind, out.short = "trainer", ns.Money(rs[1])
             return out
         end
     end
@@ -334,6 +364,9 @@ function ns.BestLearn(spellID)
                 out.detail = (map and ns.ZoneName(map) .. (mine and " (you're here)" or "") or "") .. (ri[8] and ("  -  " .. ns.Money(ri[8])) or "") ..
                     (ri[6] and ("  -  " .. (ns.RepText(ri[6], ri[7]) or "")) or "")
                 out.action, out.spawns, out.name = "waypoint", npc[9], npc[1]
+                out.kind, out.short, out.item = "vendor", map and ns.ZoneName(map) or npc[1], item
+                out.zone = map and ns.ZoneName(map) or nil
+                if ri[6] then out.kind = "rep" end   -- sold only at a reputation level
                 return out
             end
         end
@@ -343,11 +376,13 @@ function ns.BestLearn(spellID)
             out.title = "Quest: " .. (q[2] or "?"):gsub("%s*%(%d+%)%a*$", "")
             out.detail = giver and ("from " .. giver[1]) or ""
             out.action, out.spawns, out.name = giver and "waypoint", giver and giver[9], giver and giver[1]
+            out.kind, out.short, out.item = "quest", "Quest", item
             return out
         end
         if src.favor then
             out.title = "Trade reputation: " .. src.favor[1] .. " Merchant's Favor"
             out.detail = src.favor[2] and ("needs " .. ns.STANDING[src.favor[2]]) or "no reputation needed"
+            out.kind, out.short, out.item = "rep", "Merchant's Favor", item
             return out
         end
         local best, bc
@@ -360,6 +395,8 @@ function ns.BestLearn(spellID)
             out.title = (ri[9] and "World drop - best: " or "Drops from ") .. best.npc[1]
             out.detail = ns.ZoneName(map) .. "  -  " .. ns.Chance(best.c) .. " drop chance"
             out.action, out.map, out.spawns, out.name, out.item = "farm", map, best.npc[9], best.npc[1], item
+            out.kind, out.short, out.zone = "drop", ns.ZoneName(map) .. "  " .. ns.Chance(best.c), ns.ZoneName(map)
+            out.chance = (best.c and best.c > 0) and ns.Chance(best.c) or nil
             return out
         end
     end
@@ -378,9 +415,11 @@ function ns.BestLearn(spellID)
             out.title = (ri[9] and "World drop - best: " or "Drops from ") .. best.npc[1] .. " " .. ns.Gray(ns.LevelText(best.npc[2], best.npc[3]))
             out.detail = ns.ZoneName(map) .. "  -  " .. ns.Chance(best.c) .. "  -  " .. ns.Red((ns.EntryCheck({ npc = best.npc, kind = "mobs" })) or "")
             out.action, out.spawns, out.name = "waypoint", best.npc[9], best.npc[1]
+            out.kind, out.short, out.zone = "later", ns.ZoneName(map), ns.ZoneName(map)
             return out
         end
     end
+    out.kind = "none"
     out.title, out.detail = "No source you can use right now", "Turn off \"Only what I can use\" to see every source."
     return out
 end

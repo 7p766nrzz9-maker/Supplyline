@@ -112,7 +112,7 @@ local function fillCard(c, spec, width)
             l.track:SetPoint("BOTTOMLEFT", ls.icon and 22 or 0, 1)
             l.track:SetPoint("BOTTOMRIGHT", 0, 1)
             local pw = math.max(20, (width - 24 - indent) - (ls.icon and 22 or 0))
-            l.fill:SetWidth(math.max(1, pw * math.min(1, ls.pct)))
+            ns.EaseWidth(l.fill, pw * math.min(1, ls.pct), ls.text)
             l.fill:SetColorTexture(ls.pct >= 1 and 0.25 or T.accent[1], ls.pct >= 1 and 0.95 or T.accent[2], ls.pct >= 1 and 0.45 or T.accent[3], 0.9)
             l.track:Show(); l.fill:Show()
         else
@@ -232,8 +232,20 @@ homeSpecs = function()
         local S = R.session
         local v = S and R.SessionValue(S) or 0
         local gph = (S and S.secs >= 60 and v > 0) and (ns.Money(v * 3600 / S.secs) .. ns.Gray(" an hour")) or ns.Gray("Gold per hour after a minute")
+        local nowLines = { { icon = ns.ItemIcon(A.item), text = gph .. (S and ns.Gray(string.format("   %d:%02d this run", S.secs / 60, S.secs % 60)) or "") } }
+        -- Contested Zone Memory: a busy zone gets a hint and a quiet backup (never stops the route)
+        local _, _, traffic = ns.ZoneTraffic and ns.ZoneTraffic(A.map)
+        if traffic == "high" then
+            nowLines[#nowLines + 1] = { text = ns.Color("ffffb020", ns.ZoneName(A.map) .. " · High traffic"), right = ns.Gray("many spots empty lately") }
+            local alt = R.QuietBackup and R.QuietBackup(A.item, A.map)
+            if alt then
+                nowLines[#nowLines + 1] = { text = ns.Color("ff2ecc71", ns.ZoneName(alt) .. " · Quiet backup"), right = ns.Accent("Switch"),
+                    onClick = function() R.Start(A.item, alt); page:Render("home") end,
+                    tip = function(tt) tt:AddLine(ns.ZoneName(alt)); tt:AddLine("Click: move this route here", 1, 1, 1) end }
+            end
+        end
         specs[#specs + 1] = { col = 1, title = "Right now", badge = "Live", accent = { 0.25, 0.95, 0.55 }, spark = S and S.gphHist, sub = ns.Accent("Farming ") .. ns.ItemName(A.item) .. ns.Gray(" in ") .. ns.ZoneName(A.map),
-            lines = { { icon = ns.ItemIcon(A.item), text = gph .. (S and ns.Gray(string.format("   %d:%02d this run", S.secs / 60, S.secs % 60)) or "") } },
+            lines = nowLines,
             buttons = { { "Route window", function() R.ShowHUD(true) end, 110 }, { "Stop route", function() R.Stop(); page:Render("home") end, 96 } } }
     else
         -- your last route (one click to pick it up again) and a good farm where you're standing
@@ -258,6 +270,38 @@ homeSpecs = function()
         specs[#specs + 1] = { col = 1, title = "Right now", sub = ns.Gray("No route running"), lines = lines, buttons = #buttons > 0 and buttons or nil }
     end
 
+
+    -- 1a. Personal Run History: your recent finished runs and what they really made
+    local runs = ns.RunHistory and ns.RunHistory() or {}
+    if #runs > 0 then
+        SupplylineDB.ui = SupplylineDB.ui or {}
+        local byGold = SupplylineDB.ui.runsByGold
+        local shown = {}
+        for i = 1, #runs do shown[i] = runs[i] end
+        if byGold then table.sort(shown, function(a, b) return (a.gphCopper or 0) > (b.gphCopper or 0) end) end
+        local rlines = {}
+        for i = 1, math.min(6, #shown) do
+            local r = shown[i]
+            rlines[#rlines + 1] = {
+                text = ns.Color(ns.ZONE_HEX, r.zone or ns.ZoneName(r.mapID)) .. ns.Gray("  " .. (r.itemsLabel or "")),
+                right = ((r.gphCopper or 0) > 0 and ns.Accent(ns.Money(r.gphCopper) .. "/hr") or ns.Gray("no price")) .. ns.Gray("   " .. ns.Duration(r.durationSec)),
+                onClick = r.item and function() ns.ShowItem(r.item) end or nil,
+                tip = function(tt)
+                    tt:AddLine(r.zone or ns.ZoneName(r.mapID))
+                    tt:AddLine(string.format("%s  ·  %d items  ·  earned %s", ns.Duration(r.durationSec), r.items or 0, ns.Money(r.earnedCopper or 0)), 1, 1, 1)
+                    if r.ts and date then tt:AddLine(date("%b %d, %H:%M", r.ts), 0.7, 0.7, 0.7) end
+                    if r.item then tt:AddLine("Click: open " .. ns.ItemName(r.item), ns.T.accent[1], ns.T.accent[2], ns.T.accent[3]) end
+                end,
+            }
+        end
+        -- the chart: real gold an hour of your last 12 runs, oldest to newest
+        local spark = {}
+        for i = math.min(12, #runs), 1, -1 do if (runs[i].gphCopper or 0) > 0 then spark[#spark + 1] = runs[i].gphCopper end end
+        specs[#specs + 1] = { col = 1, title = "Personal Run History", spark = #spark >= 2 and spark or nil,
+            sub = ns.Gray(byGold and "Your best runs by real gold an hour" or "Your most recent runs"),
+            lines = rlines,
+            buttons = { { byGold and "Most recent" or "Best gold an hour", function() SupplylineDB.ui.runsByGold = not byGold or nil; page:Render("home") end, 130 } } }
+    end
 
     -- 1b. best overlap zones for your shopping list
     if R and R.BestOverlapZones then
@@ -329,6 +373,34 @@ homeSpecs = function()
     for _, s in ipairs(sl) do if s.done then done = done + 1 end end
     specs[#specs + 1] = { col = 2, title = "Shopping list", sub = #sl > 0 and ns.Gray(string.format("%d of %d done", done, #sl)) or nil, lines = slines,
         buttons = { { "Open list", function() ns.SetMode("shopping") end, 96 }, { "Show tracker", function() ns.ToggleTracker(true) end, 110 } } }
+
+    -- 3b. Top Craft -> Sell: your known recipes that make the most profit on the auction house
+    if ns.Prices and ns.Prices.TopCrafts then
+        local top, total = ns.Prices.TopCrafts(3)
+        local hasCraft = false
+        for p in pairs(mine) do if p ~= "HE" and p ~= "SK" and p ~= "FI" then hasCraft = true end end   -- Mining counts: smelting
+        if #top > 0 or hasCraft then
+            local clines = {}
+            for _, c in ipairs(top) do
+                clines[#clines + 1] = { icon = ns.ItemIcon(c.item), text = ns.ItemColored(c.item),
+                    right = ns.Color("ff2ecc71", "+" .. ns.Money(c.profit)),
+                    onClick = function() ns.SetMode("recipes"); ns.ShowRecipe(c.spell) end,
+                    tip = function(tt)
+                        tt:AddLine(ns.ItemName(c.item))
+                        tt:AddLine("Sells for " .. ns.Money(c.net) .. (c.made > 1 and (" (" .. c.made .. " made)") or "") .. " after the 5% cut", 1, 1, 1)
+                        tt:AddLine("Reagents cost " .. ns.Money(c.cost), 1, 1, 1)
+                        tt:AddLine("Profit " .. ns.Money(c.profit) .. " a craft", 0.18, 0.8, 0.443)
+                        tt:AddLine("Click: open the recipe", ns.T.accent[1], ns.T.accent[2], ns.T.accent[3])
+                    end }
+            end
+            if #clines == 0 then
+                clines[1] = { text = ns.Gray("Open your profession windows once and visit the auction house, and your most profitable crafts appear here.") }
+            end
+            specs[#specs + 1] = { col = 2, title = "Top Craft \226\134\146 Sell",
+                sub = ns.Gray(total and total > 0 and string.format("%d profitable recipe%s you know  ·  after the 5%% AH cut", total, total == 1 and "" or "s") or "Profit a craft, from auction house prices"),
+                lines = clines }
+        end
+    end
 
     -- 4. level up next: for each of your professions, the cheapest thing that still gives skill points
     -- (crafting: a recipe at or just under your skill, ideally one you already have the reagents for;
@@ -660,6 +732,7 @@ function ns.CreatePages(parent)
     ns.On("PLAN_CHANGED", function() if page:IsShown() then page:Render(page.current) end; if ns.RebuildBrowser then ns.RebuildBrowser() end end)
     ns.On("LIST_CHANGED", function() if page:IsShown() then page:Render(page.current) end end)
     ns.On("ROUTE_CHANGED", function() if page:IsShown() and page.current == "home" then page:Render("home") end end)
+    ns.On("RUNS_CHANGED", function() if page:IsShown() and page.current == "home" then page:Render("home") end end)
     page:SetScript("OnSizeChanged", function(self) if self:IsShown() and self.current then self:Render(self.current) end end)
     page:Hide()
     return page

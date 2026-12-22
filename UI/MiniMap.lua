@@ -256,6 +256,12 @@ local function drawPins(c)
             l:SetEndPoint("TOPLEFT", c.canvas, nx.x * W, -nx.y * H)
             l:Show()
         end
+        -- a combo route marks each stop: ore cyan, herbs emerald
+        if R.combo and ns.Route.NodeColor then
+            for _, nd in ipairs(R.nodes) do
+                place(nd.x, nd.y, ns.Route.NodeColor(R, nd.kind), 6, 0.95, nd.name or "Node", nd.kind == "herb" and "Herb on the combo route" or "Ore on the combo route", 20)
+            end
+        end
         local tg = R.nodes[R.idx]
         if tg then place(tg.x, tg.y, { 1, 1, 1 }, 12, 1, "Next: " .. (tg.name or "node"), "Farming route target", 30) end
     end
@@ -461,6 +467,29 @@ function mm:ShowZone(mapID, entries)
 end
 
 -- route changed: redraw the maps it touches, and the farm boxes
+-- a waypoint was just set: if that spot is a pin on a map showing here, drop the pin into place
+-- with a ripple behind it (one-shot native animations; nothing runs afterwards)
+function mm:DropAt(mapID, x, y)
+    if not (self.frame and self.frame:IsVisible() and mapID and x and y) then return end
+    for _, c in ipairs(self.cards) do
+        if c.map == mapID and c.frame and c.frame:IsVisible() then
+            local best, bd
+            for _, p in ipairs(c.pins) do
+                if p:IsShown() and p.x then
+                    local d = (p.x - x) ^ 2 + (p.y - y) ^ 2
+                    if not bd or d < bd then best, bd = p, d end
+                end
+            end
+            if best and bd < 0.002 ^ 2 then
+                ns.PinDrop(best, 10, 0.22)
+                c.ripple = c.ripple or ns.MakeRipple(c.canvas, "OVERLAY", 7)
+                c.ripple:Fire(best, 30)
+            end
+            return
+        end
+    end
+end
+
 function mm:Redraw()
     if not self.frame then return end
     local R = ns.Route and ns.Route.active

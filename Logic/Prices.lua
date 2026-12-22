@@ -419,5 +419,48 @@ end)
 -- other pricing addons update in the background (Auctionator scans, TSM's app sync on reload): re-read regularly
 C_Timer.NewTicker(120, function() ns.Fire("PRICES_CHANGED") end)
 
+----------------------------------------------------------------------------------------------------
+-- Crafting arbitrage ("Top Craft -> Sell"): for recipes this character knows, what the crafted item
+-- sells for on the auction house (less the 5% cut) minus what its reagents cost to buy.
+--   craftCost = sum of reagent prices (auction house, or a vendor's price when cheaper)
+--   netSale   = the item's auction price x 0.95 x items made per craft
+-- Recipes with a missing price or no profit are left out. Worked out when asked, then kept until
+-- prices or your known recipes change.
+----------------------------------------------------------------------------------------------------
+local craftCache
+function Prices.TopCrafts(limit)
+    if not craftCache then
+        craftCache = {}
+        local R = ns.Data.recipes or {}
+        for sid, r in pairs(R) do
+            local out, reag = r[4], r[5]
+            if out and reag and ns.KnowsRecipe and ns.KnowsRecipe(sid) == true then
+                local sale = Prices.Market(out)
+                if sale then
+                    local cost, ok = 0, true
+                    for i = 1, #reag, 2 do
+                        local p = Prices.BuyPrice(reag[i])
+                        if not p then ok = false; break end
+                        cost = cost + p * (reag[i + 1] or 1)
+                    end
+                    local made = (ns.RecipeYield and ns.RecipeYield(sid)) or 1
+                    local net = sale * 0.95 * made
+                    local profit = ok and (net - cost) or 0
+                    if ok and profit >= 1 then
+                        craftCache[#craftCache + 1] = { spell = sid, item = out, profit = profit, cost = cost, net = net, made = made }
+                    end
+                end
+            end
+        end
+        table.sort(craftCache, function(a, b) return a.profit > b.profit end)
+    end
+    local outList = {}
+    for i = 1, math.min(limit or 3, #craftCache) do outList[i] = craftCache[i] end
+    return outList, #craftCache
+end
+local function dropCrafts() craftCache = nil end
+ns.On("PRICES_CHANGED", dropCrafts)
+ns.On("KNOWN_CHANGED", dropCrafts)
+
 -- offline test harness hook (no effect in game)
 Prices._test = { setOpen = function(v) ahOpen = v end }

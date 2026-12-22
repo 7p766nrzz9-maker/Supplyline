@@ -111,7 +111,11 @@ local function availH()
     if h <= 0 then h = H + PANE_TOP - 10 end
     return h - 14
 end
-local function rowH(e) return (e and e.rankGroup) and HDR_H or ROW_H end
+local SEC_H = 34   -- a section title ("Learn At Your Level", "All Recipes"): above the 30px group headers
+local function rowH(e)
+    if e and e.section then return SEC_H end
+    return (e and e.rankGroup) and HDR_H or ROW_H
+end
 -- how many entries fit in the list from the current offset (rank headers are taller than rows)
 local function listVisible()
     local avail, used, n = availH(), 0, 0
@@ -175,13 +179,20 @@ function list:Refresh()
             r.icon:SetTexture(e.icon or 134400)
             -- rank headers are taller rounded pills; the rows stack down from the top
             local rank = e.rankGroup and true or false
-            local strip = e.header or e.back
+            -- section titles: large cyan text over a full-width cyan rule; notes: plain grey rows
+            local section = e.section and true or false
+            local strip = (e.header and not e.note and not section) or e.back
             local h = rowH(e)
             r:ClearAllPoints(); r:SetHeight(h); r:SetPoint("TOPLEFT", 0, -y); r:SetPoint("RIGHT", list.bar, "LEFT", -2, 0)
             y = y + h
             r.hbg:SetShown(strip and true or false); r.hbar:SetShown(strip and true or false); r.hline:SetShown(strip and true or false)
             r.pill:SetShown(rank)
-            r.text:SetFontObject(rank and ns.fontBig or ns.font)
+            r.text:SetFontObject((rank or section) and ns.fontBig or ns.font)
+            if section then
+                r.hline:Show(); r.hline:SetHeight(2); r.hline:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.7)
+            else
+                r.hline:SetHeight(1); r.hline:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.35)
+            end
             r.icon:SetSize(rank and 20 or ROW_H - 2, rank and 20 or ROW_H - 2)
             r.icon:ClearAllPoints(); r.icon:SetPoint("LEFT", (e.indent and 12 or 0) + (rank and 9 or (strip and 5 or 0)), 0)
             if e.back then r.icon:SetTexCoord(0, 1, 0, 1); r.icon:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3])
@@ -203,10 +214,18 @@ function list:Refresh()
                 r.right:ClearAllPoints(); r.right:SetPoint("RIGHT", r.prof, "LEFT", (#pl > 1 and -22 or -4), 0)
             else
                 r.prof:Hide()
-                r.right:ClearAllPoints(); r.right:SetPoint("RIGHT", -2, 0)
+                r.right:ClearAllPoints(); r.right:SetPoint("RIGHT", e.done and -20 or -2, 0)
             end
+            -- a finished shopping-list line gets the green check (popping in once when it completes)
+            r.check:SetShown(e.done and true or false)
+            if e.pop then e.pop = nil; ns.SpringPop(r.check, 0.5, 1.18, 0.22) end
             r.sel:SetShown(state.selected ~= nil and e.key == state.selected)
             if e.header then r.icon:SetTexture(nil) end
+            -- never cut a header short: if it doesn't fit at its size, step the font down
+            if (rank or section or e.header or e.fit) and r.text.IsTruncated and r.text:IsTruncated() then
+                r.text:SetFontObject((rank or section) and ns.font or ns.fontMicro)
+                if r.text:IsTruncated() and (rank or section) then r.text:SetFontObject(ns.fontMicro) end
+            end
             r:Show()
         else
             r.entry = nil
@@ -445,6 +464,9 @@ local function buildList(parent)
         r.hline = r:CreateTexture(nil, "BORDER"); r.hline:SetPoint("BOTTOMLEFT"); r.hline:SetPoint("BOTTOMRIGHT"); r.hline:SetHeight(1)
         r.hline:SetColorTexture(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 0.35); r.hline:Hide()
         r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        r.check = r:CreateTexture(nil, "OVERLAY")
+        r.check:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\CheckCircle")
+        r.check:SetSize(14, 14); r.check:SetPoint("RIGHT", -2, 0); r.check:Hide()
         -- rank headers: a rounded dark pill behind the row (the same look as the profession bar)
         r.pill = ns.Pill(r, "fill", "BACKGROUND", 0):Follow(r, 0, 0); r.pill:SetColor(0.05, 0.07, 0.09, 0.96); r.pill:Hide()
         -- profession badge: one icon (+n when several use it); hover lists them all
@@ -645,8 +667,8 @@ local function groupByRank(rows)
             local label = rk[1]
             if prof == "FI" and rk[3] >= 9999 then label = "Lures and gear"; range = "over 300" end
             out[#out + 1] = { key = "rank" .. i, rankGroup = i, icon = isOpen and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up",
-                text = ns.Accent(label) .. "  " .. ns.Gray(range) .. (mine and ("  " .. ns.Color("ffffffff", "(you: " .. mySkill .. ")")) or ""),
-                right = ns.Gray(#b) }
+                text = ns.Accent(label) .. "  " .. ns.Gray(range),
+                right = (mine and (ns.Color("ffffffff", "You " .. mySkill) .. ns.Gray("  ·  ")) or "") .. ns.Gray(#b) }
             if isOpen then for _, e in ipairs(b) do e.indent = true; out[#out + 1] = e end end
         end
     end
@@ -690,6 +712,103 @@ function builders.reagents()
     end
     return out
 end
+-- "Learn At Your Level": inside a profession, the recipes your skill allows that you don't know yet,
+-- grouped by where you get them. Worked out once per profession, skill and known-recipes change.
+local LEARN_GROUPS = {
+    { "trainer", "From A Trainer" },
+    { "vendor",  "From A Vendor" },
+    { "drop",    "Drops" },
+    { "quest",   "Quests" },
+    { "favor",   "" },   -- your faction's trade organisation; named when drawn
+    { "rep",     "Reputation" },
+    { "later",   "Not Available To You Yet" },
+}
+local learnCache = {}
+ns.On("KNOWN_CHANGED", function() learnCache = {} end)
+local function learnRows(prof)
+    local line = ns.LineOf and ns.LineOf(prof)
+    local skill = line and ns.PlayerSkill(line)
+    if not skill then return nil end
+    local ck = prof .. ":" .. skill
+    local c = learnCache[ck]
+    if not c then
+        c = { groups = {}, unknownKnown = false, total = 0 }
+        for sid, r in pairs(D.recipes) do
+            if r[2] == prof and (r[3] or 0) <= skill then
+                local known = ns.KnowsRecipe(sid)
+                if known == nil then c.unknownKnown = true end
+                if known ~= true then
+                    local bl = ns.BestLearn(sid)
+                    local kind = bl and bl.kind
+                    if kind == "none" then kind = "later" end
+                    local fav = ns.RecipeFavor(sid)
+                    if fav and kind ~= "trainer" then kind = "favor" end
+                    if kind and kind ~= "auto" then
+                        c.groups[kind] = c.groups[kind] or {}
+                        -- inside Enchanting every name starts "Enchant "; drop it so the rest fits
+                        local name = (prof == "EN") and (r[1]:gsub("^Enchant ", "")) or r[1]
+                        local right
+                        if fav then right = ns.FavorTag() .. ns.Gray("  " .. fav[1])
+                        elseif kind == "drop" then right = bl.chance or ""
+                        elseif kind == "trainer" or kind == "quest" or kind == "rep" then right = ns.Gray(bl.short or "")
+                        else right = "" end
+                        table.insert(c.groups[kind], { key = "L" .. kind .. sid, spellID = sid, icon = r[4] and ns.ItemIcon(r[4]) or 134400,
+                            text = r[4] and ns.QualityText(r[4], name) or name, right = right, fit = true,
+                            zone = (kind == "drop" or kind == "vendor" or kind == "later") and bl.zone or nil,
+                            skill = r[3] or 0, sort = name })
+                        c.total = c.total + 1
+                    end
+                end
+            end
+        end
+        -- zone groups (drops, vendors) read by zone A-Z, then by skill; the rest by skill
+        for _, g in pairs(c.groups) do
+            table.sort(g, function(a, b)
+                if (a.zone or "") ~= (b.zone or "") then return (a.zone or "") < (b.zone or "") end
+                if a.skill ~= b.skill then return a.skill > b.skill end
+                return a.sort < b.sort
+            end)
+        end
+        learnCache[ck] = c
+    end
+    local open = state.openRanks[prof]
+    if not open then open = {}; state.openRanks[prof] = open end
+    local out = {}
+    local pname = ns.PROF[prof] and ns.PROF[prof].name or prof
+    out[#out + 1] = { key = "Lhead", header = true, section = true, text = ns.Accent("Learn At Your Level"), right = ns.Gray(c.total .. " To Learn") }
+    if c.unknownKnown then
+        out[#out + 1] = { key = "Lhint", header = true, note = true, text = ns.Gray("Open " .. pname .. " once to hide known recipes.") }
+    end
+    for _, g in ipairs(LEARN_GROUPS) do
+        local rows = c.groups[g[1]]
+        if rows and #rows > 0 then
+            local gk = "L_" .. g[1]
+            local isOpen = open[gk]
+            local label = g[2]
+            if g[1] == "favor" then label = ns.TradeOrg().name end
+            out[#out + 1] = { key = gk, rankGroup = gk, icon = isOpen and "Interface\\Buttons\\UI-MinusButton-Up" or "Interface\\Buttons\\UI-PlusButton-Up",
+                text = (g[1] == "later" and ns.Gray(label)) or (g[1] == "favor" and ns.Gold(label)) or ns.Accent(label), right = ns.Gray(#rows) }
+            if isOpen then
+                local zoneCount, lastZone = {}, nil
+                for _, e in ipairs(rows) do if e.zone then zoneCount[e.zone] = (zoneCount[e.zone] or 0) + 1 end end
+                for _, e in ipairs(rows) do
+                    if e.zone and e.zone ~= lastZone then
+                        lastZone = e.zone
+                        out[#out + 1] = { key = gk .. ":" .. e.zone, header = true, zoneHead = true,
+                            text = ns.Color(ns.ZONE_HEX, e.zone), right = ns.Gray(zoneCount[e.zone]) }
+                    end
+                    e.indent = true; out[#out + 1] = e
+                end
+            end
+        end
+    end
+    if c.total == 0 and not c.unknownKnown then
+        out[#out + 1] = { key = "Lnone", header = true, note = true, text = ns.Green("All known up to " .. skill .. ".") }
+    end
+    out[#out + 1] = { key = "Lall", header = true, section = true, text = ns.Accent("All Recipes") }
+    return out
+end
+
 function builders.recipes()
     if not state.prof and state.search == "" then
         return professionRows(function(p)
@@ -707,14 +826,22 @@ function builders.recipes()
         end
         if ok then
             local info = ns.PROF[r[2]]
+            local fav = ns.RecipeFavor(sid)
             out[#out + 1] = { key = "r" .. sid, spellID = sid, icon = r[4] and ns.ItemIcon(r[4]) or 134400,
-                text = r[4] and ns.QualityText(r[4], r[1]) or r[1], right = ns.Gray(r[3] or ""), profs = r[2], profTitle = "Profession", sort = r[1], skill = r[3] or 0 }
+                text = r[4] and ns.QualityText(r[4], r[1]) or r[1], right = (fav and (ns.FavorTag() .. "  ") or "") .. ns.Gray(r[3] or ""),
+                profs = r[2], profTitle = "Profession", sort = r[1], skill = r[3] or 0 }
         end
     end
     -- inside a profession, sort by skill and fold into rank brackets (Apprentice, Journeyman, Expert, Artisan)
     if state.prof then
         table.sort(out, function(a, b) if a.skill ~= b.skill then return a.skill < b.skill end return a.sort < b.sort end)
-        return groupByRank(out)
+        local ranked = groupByRank(out)
+        local learn = state.search == "" and learnRows(state.prof)
+        if learn then
+            for _, e in ipairs(ranked) do learn[#learn + 1] = e end
+            return learn
+        end
+        return ranked
     else
         table.sort(out, function(a, b) if a.sort == b.sort then return a.spellID < b.spellID end return a.sort < b.sort end)
     end
@@ -751,14 +878,18 @@ function builders.planner()
     if #out == 0 then out[1] = { key = "none", header = true, text = ns.Gray("Nothing planned yet - open a recipe and press Plan.") } end
     return out
 end
+local shopDone = {}   -- item -> done at the last rebuild; a change to done flags a one-time pop
 function builders.shopping()
     local out = {}
     for id, need in pairs(SupplylineDB.list) do
         if searchMatch(ns.ItemName(id)) then
             local have = ns.ItemCount(id)
             local txt = math.min(have, need) .. "/" .. need
+            local done = have >= need
             out[#out + 1] = { key = "i" .. id, itemID = id, icon = ns.ItemIcon(id), text = ns.ItemColored(id),
-                right = have >= need and ns.Green(txt) or txt, sort = (have >= need and "1" or "0") .. ns.ItemName(id) }
+                right = done and ns.Green(txt) or txt, sort = (done and "1" or "0") .. ns.ItemName(id),
+                done = done, pop = done and shopDone[id] == false or nil }
+            shopDone[id] = done
         end
     end
     table.sort(out, function(a, b) return a.sort < b.sort end)
@@ -1171,6 +1302,46 @@ local PAD, GAP, BOX_PAD = 12, 12, 10
 local BUY_BORDER, BUY_FILL = { 0.38, 0.16, 0.16, 0.9 }, { 0.08, 0.04, 0.045, 0.9 }
 local FARM_FILL_ON, FARM_FILL_OFF = { 0.02, 0.08, 0.11, 0.95 }, { 0.05, 0.055, 0.065, 0.95 }
 
+-- border beam: a soft cyan streak that sweeps along the recommended box's top border (3.2s, linear,
+-- ~45% alpha), clipped to the border. A native looping animation that runs only while the box shows.
+local BEAM_W = 72
+local function beamFor(box)
+    if box.beam then return box.beam end
+    local A = ns.T.accent
+    local clip = CreateFrame("Frame", nil, box)
+    clip:SetPoint("TOPLEFT", box, "TOPLEFT", 2, 0); clip:SetPoint("TOPRIGHT", box, "TOPRIGHT", -2, 0)
+    clip:SetHeight(2)
+    if clip.SetClipsChildren then clip:SetClipsChildren(true) end
+    clip:SetFrameLevel(box:GetFrameLevel() + 3)
+    local streak = CreateFrame("Frame", nil, clip)
+    streak:SetSize(BEAM_W, 2); streak:SetPoint("LEFT", clip, "LEFT", -BEAM_W, 0)
+    local l = streak:CreateTexture(nil, "OVERLAY"); l:SetColorTexture(1, 1, 1, 1)
+    l:SetPoint("TOPLEFT"); l:SetPoint("BOTTOMLEFT"); l:SetWidth(BEAM_W / 2)
+    local r = streak:CreateTexture(nil, "OVERLAY"); r:SetColorTexture(1, 1, 1, 1)
+    r:SetPoint("TOPRIGHT"); r:SetPoint("BOTTOMRIGHT"); r:SetWidth(BEAM_W / 2)
+    if l.SetGradient and CreateColor then
+        l:SetGradient("HORIZONTAL", CreateColor(A[1], A[2], A[3], 0), CreateColor(A[1], A[2], A[3], 1))
+        r:SetGradient("HORIZONTAL", CreateColor(A[1], A[2], A[3], 1), CreateColor(A[1], A[2], A[3], 0))
+    else
+        l:SetVertexColor(A[1], A[2], A[3], 0.6); r:SetVertexColor(A[1], A[2], A[3], 0.6)
+    end
+    streak:SetAlpha(0.45)
+    local ag = streak:CreateAnimationGroup()
+    local mv = ag:CreateAnimation("Translation"); mv:SetDuration(3.2); mv:SetSmoothing("NONE")
+    ag:SetLooping("REPEAT")
+    clip.anim, clip.move = ag, mv
+    function clip:Run()
+        local w = self:GetWidth() or 0
+        if w < 20 or not self:IsVisible() then self.anim:Stop(); return end
+        self.move:SetOffset(w + BEAM_W, 0)
+        self.anim:Stop(); self.anim:Play()
+    end
+    clip:SetScript("OnShow", function(self) self:Run() end)
+    clip:SetScript("OnHide", function(self) self.anim:Stop() end)
+    box.beam = clip
+    return clip
+end
+
 function ns.BuildVerdict(card)
     local A = ns.T.accent
     local v = CreateFrame("Frame", nil, card)
@@ -1279,6 +1450,14 @@ function ns.BuildVerdict(card)
         local bh = math.max(measure(v.left), measure(v.right))
         v.left:ClearAllPoints(); v.left:SetPoint("TOPLEFT", PAD, -y); v.left:SetSize(bw, bh)
         v.right:ClearAllPoints(); v.right:SetPoint("TOPRIGHT", -PAD, -y); v.right:SetSize(bw, bh)
+        -- the beam follows the recommendation; the other box has none
+        local winBox = v.badge:IsShown() and (v.pick == "buy" and v.left or v.right) or nil
+        for _, box in ipairs({ v.left, v.right }) do
+            if box == winBox then
+                local b = beamFor(box); b:Show()
+                if b.forW ~= bw or b.forPick ~= v.pick then b.forW, b.forPick = bw, v.pick; b:Run() end
+            elseif box.beam then box.beam:Hide(); box.beam.forPick = nil end
+        end
         if v.badge:IsShown() then
             local win = v.pick == "buy" and v.left or v.right
             local tw = math.ceil(v.badge.text:GetStringWidth() or 100) + 22
@@ -1461,6 +1640,28 @@ local function showItem(itemID)
             tt:AddLine("Right-click: include your other gathering profession's nodes on the loop", 1, 1, 1, true)
             tt:AddLine("More options: the gear on the route window", 0.7, 0.7, 0.7)
         end
+        -- Mining + Herb: one loop for both gathering professions (shown when you have both)
+        if ns.PlayerSkill(ns.SKILL.ore) and ns.PlayerSkill(ns.SKILL.herb) then
+            local combo = addText((rdb.combine and ns.Green("On") or ns.Gray("Off")) .. "   " ..
+                ns.Color("ff00cfff", "Mining") .. ns.Gray(" + ") .. ns.Color("ff2ecc71", "Herb") .. ns.Gray("  combo route"), nil, 8)
+            combo.onClick = function() rdb.combine = not rdb.combine; R.Rebuild(); showItem(itemID) end
+            combo.tip = function(tt)
+                tt:AddLine("Mining + Herb")
+                tt:AddLine("Gather ore and herbs on one loop. On the route, ore shows cyan and herbs emerald, and the gold an hour counts both.", 1, 1, 1, true)
+                tt:AddLine("Click to turn it " .. (rdb.combine and "off" or "on"), ns.T.accent[1], ns.T.accent[2], ns.T.accent[3])
+            end
+        end
+        -- Contested Zone Memory: zones where many spots stood empty lately get a hint, and the best quiet
+        -- zone below them gets "Quiet backup". Nothing is hidden; it's only a hint.
+        local busy, backup = {}, nil
+        if ns.ZoneTraffic then
+            local anyBusy = false
+            for i = 1, math.min(6, #zones) do
+                local _, _, st = ns.ZoneTraffic(zones[i].map)
+                if st == "high" then busy[zones[i].map] = true; anyBusy = true
+                elseif anyBusy and not backup then backup = zones[i].map end
+            end
+        end
         if #zones == 0 then
             addText(ns.Gray(rdb.rank == "skill" and "No zone has nodes of this that still give you skill-ups. Click the line above to rank another way."
                 or "No node positions you can gather are known yet."), nil, 8)
@@ -1469,11 +1670,14 @@ local function showItem(itemID)
             local z = zones[i]
             local on = A and A.item == itemID and A.map == z.map
             local bits = { string.format("%d nodes, %d yd apart, %s a lap", z.n, math.floor(z.per + 0.5), R.LapText(z.len)) }
-            if z.gph then bits[#bits + 1] = ns.Prices.Money(roundEstGph(z.gph, z.measured)) .. ns.Gray(z.measured and " an hour (your runs)" or " an hour (est., 5% AH cut)") end
+            if z.combo and z.gph then
+                bits[#bits + 1] = ns.Color("ff2ecc71", "Mining + Herb") .. ns.Gray(" · ") .. ns.Accent((z.measured and "" or "~") .. ns.Prices.Money(roundEstGph(z.gph, z.measured)) .. "/hr")
+            elseif z.gph then bits[#bits + 1] = ns.Prices.Money(roundEstGph(z.gph, z.measured)) .. ns.Gray(z.measured and " an hour (your runs)" or " an hour (est., 5% AH cut)") end
             if z.skillN > 0 then bits[#bits + 1] = ns.Color("ffff8040", z.skillN .. " skill-up nodes") end
             local warn = R.ZoneWarn(z.map)
             if warn then bits[#bits + 1] = warn end
-            local l = addText(ns.Gold(ns.ZoneName(z.map)) .. (on and ns.Green("  (active)") or ""), table.concat(bits, "  "))
+            local hint = busy[z.map] and ns.Color("ffffb020", "  · High traffic") or (backup == z.map and ns.Color("ff2ecc71", "  · Quiet backup") or "")
+            local l = addText(ns.Gold(ns.ZoneName(z.map)) .. hint .. (on and ns.Green("  (active)") or ""), table.concat(bits, "  "))
             l.onClick = function(button)
                 if button == "RightButton" then R.Stop() else R.Start(itemID, z.map) end
                 showItem(itemID)
@@ -1482,6 +1686,13 @@ local function showItem(itemID)
                 tt:AddLine(ns.ZoneName(z.map))
                 tt:AddLine("Click: start this route (route window, minimap lines, waypoint to the next node)", 1, 1, 1, true)
                 tt:AddLine("Right-click: stop the active route", 1, 1, 1)
+                if busy[z.map] then
+                    local f, e = ns.ZoneTraffic(z.map)
+                    tt:AddLine(string.format("High traffic: %d of the last %d spots you reached here were empty (last 48 hours). Other gatherers are likely about.", e, f + e), 1, 0.69, 0.13, true)
+                elseif backup == z.map then
+                    tt:AddLine("Quiet backup: the best zone above it looks busy lately; this one doesn't.", 0.18, 0.8, 0.443, true)
+                end
+                if z.combo then tt:AddLine("Mining + Herb: the estimate counts the ore and the herbs on this loop.", 0.18, 0.8, 0.443, true) end
                 if not z.measured then
                     local live = (R.LIVE_POOL and R.LIVE_POOL[z.kind] or 0.25) * 100
                     tt:AddLine(string.format("Estimate assumes ~%d%% of spots are up, solo farming, and a 5%% AH cut. Replaced by your own rate after 10 min on this route.", math.floor(live + 0.5)), 0.7, 0.7, 0.7, true)
@@ -1808,8 +2019,34 @@ end
 -- frame
 ----------------------------------------------------------------------------------------------------
 local modeButtons = {}
+-- switching tabs: the new tab's panes fade in (0.11s) and settle 6px upward; the list leads and the
+-- map, details or page follow 0.03s later. Clicking again mid-way restarts it cleanly.
+local function tabEntrance(frame, delay)
+    if not frame or not frame.CreateAnimationGroup or not frame:IsShown() then return end
+    local te = frame._tabIn
+    if not te then
+        local ag = frame:CreateAnimationGroup()
+        -- step 1 (lasts `delay`, can be 0): the pane waits hidden, 6px low; step 2: fades in and rises
+        local d = ag:CreateAnimation("Translation"); d:SetOrder(1); d:SetOffset(0, -6)
+        local h = ag:CreateAnimation("Alpha"); h:SetOrder(1); h:SetFromAlpha(0); h:SetToAlpha(0)
+        local a = ag:CreateAnimation("Alpha"); a:SetOrder(2); a:SetFromAlpha(0); a:SetToAlpha(1); a:SetDuration(0.11); a:SetSmoothing("OUT")
+        local u = ag:CreateAnimation("Translation"); u:SetOrder(2); u:SetDuration(0.11); u:SetOffset(0, 6); u:SetSmoothing("OUT")
+        te = { ag = ag, d = d, h = h }
+        frame._tabIn = te
+    end
+    te.ag:Stop()
+    te.d:SetDuration(delay or 0); te.h:SetDuration(delay or 0)
+    te.ag:Play()
+end
+local function playTabEntrance()
+    if not f or not f:IsShown() then return end
+    tabEntrance(list.box, 0)
+    tabEntrance(f.page, 0.03); tabEntrance(f.mapFrame, 0.03); tabEntrance(f.right, 0.03)
+end
+
 function ns.SetMode(mode)
-    if state.mode ~= mode then ns.PlayUISound("tab") end
+    local changed = state.mode ~= mode
+    if changed then ns.PlayUISound("tab") end
     state.mode = mode
     if mode == "home" or mode == "planner" or mode == "help" then
         if ns.ShowPage then ns.ShowPage(mode) end
@@ -1822,6 +2059,7 @@ function ns.SetMode(mode)
     end
     list.offset = 0
     rebuild()
+    if changed then playTabEntrance() end
 end
 
 -- back to a clean Home page: no profession picked, nothing selected

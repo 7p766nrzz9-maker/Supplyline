@@ -30,6 +30,14 @@ local ARROW = "Interface\\Minimap\\MinimapArrow"
 -- route nodes in the source colours: gathering green, fishing blue, mobs red
 local KIND_COLOR = { ore = { 0.133, 0.773, 0.369 }, herb = { 0.133, 0.773, 0.369 }, pool = { 0.231, 0.510, 0.965 }, mob = { 0.937, 0.267, 0.267 } }
 local ROUTE_SOURCE = { ore = "ore", herb = "herb", pool = "fish", mob = "mobs" }   -- which source marker a route shows
+-- a combo route (ore and herbs on one loop) tells them apart: ore cyan, herbs emerald
+local COMBO_COLOR = { ore = { 0, 0.812, 1 }, herb = { 0.18, 0.8, 0.443 } }
+Route.COMBO_COLOR = COMBO_COLOR
+local function nodeColor(A, kind, fallback)
+    if A and A.combo and COMBO_COLOR[kind] then return COMBO_COLOR[kind] end
+    return KIND_COLOR[kind] or fallback or (ns.PIN_COLOR and ns.PIN_COLOR.nodes) or KIND_COLOR.ore
+end
+Route.NodeColor = nodeColor
 Route.KIND_COLOR = KIND_COLOR
 -- route node colours follow the map pin palette (standard or colorblind-safe)
 local NODE_PIN = { ore = "nodes", herb = "nodes", pool = "fish", mob = "mobs" }
@@ -258,12 +266,12 @@ function Route.Points(itemID, mapID, cap)
         end
         return thin(pts, cap or MAX_POINTS), W, H, "mob"
     end
-    local function add(x, y, name, kind, skill, mine, chance)
+    local function add(x, y, name, kind, skill, mine, chance, oid)
         local X, Y = x * W, y * H
         local k = math.floor(X / MERGE_YD) * 100000 + math.floor(Y / MERGE_YD)
         local g = grid[k]
         if g then if mine then g.mine = true end return end
-        local p = { x = x, y = y, X = X, Y = Y, name = name, kind = kind, skill = skill, mine = mine, key = keyOf(x, y), chance = chance }
+        local p = { x = x, y = y, X = X, Y = Y, name = name, kind = kind, skill = skill, mine = mine, key = keyOf(x, y), chance = chance, oid = oid }
         grid[k] = p
         pts[#pts + 1] = p
     end
@@ -273,7 +281,7 @@ function Route.Points(itemID, mapID, cap)
         local packed = obj and obj[4] and obj[4][mapID]
         if packed then
             local chance = o[4] and o[4] / 10000                      -- how often this node gives the item
-            for _, p in ipairs(ns.DecodePoints(packed)) do add(p[1], p[2], obj[1], o[2], o[3], nil, chance) end
+            for _, p in ipairs(ns.DecodePoints(packed)) do add(p[1], p[2], obj[1], o[2], o[3], nil, chance, o[1]) end
         end
     end
     if db().history and #pts > 0 then
@@ -431,6 +439,36 @@ function Route.ZoneWarn(mapID)
     return #parts > 0 and table.concat(parts, "  ") or nil
 end
 
+-- the main item a gathering node gives (the ore or herb itself, not a rare find)
+local mainOf = {}
+local function mainItemOf(oid)
+    if mainOf[oid] ~= nil then return mainOf[oid] or nil end
+    local best
+    for _, id in ipairs(itemsOfObject(oid)) do
+        for _, n in ipairs(D.src[id] and D.src[id].nodes or {}) do
+            if n[1] == oid and not (n[4] and n[4] > 0 and n[4] < 5000) then best = best or id end
+        end
+    end
+    mainOf[oid] = best or false
+    return best
+end
+-- a combo route's estimated gold an hour: nodes an hour times the average worth of a node on the loop,
+-- ore and herbs priced separately (careful prices, 5% AH cut)
+local function comboGph(z, full)
+    local live = LIVE_POOL[z.kind] or 0.25
+    local spacing = z.per / math.sqrt(live)
+    local cap = z.n * live * 3600 / (db().respawn or 300)
+    local nodesPerHour = math.min(3600 / (spacing * 1.8 / MOUNT_YPS + GATHER_S), cap)
+    local sum, priced = 0, 0
+    for _, p in ipairs(full) do
+        local id = p.oid and mainItemOf(p.oid)
+        local price = id and ns.Prices and (ns.Prices.Estimate and ns.Prices.Estimate(id) or ns.Prices.Market(id))
+        if price then sum, priced = sum + price * (YIELD[p.kind] or 1.5), priced + 1 end
+    end
+    if priced == 0 then return nil end
+    return nodesPerHour * (sum / priced) * AH_CUT
+end
+
 local zoneCache = {}
 local function optKey(itemID)
     local d = db()
@@ -464,7 +502,9 @@ function Route.Zones(itemID)
             local pts = thin(full, RANK_POINTS)
             local per = tourLength(pts, nnTour(pts)) * 0.88 / #pts      -- 2-opt usually trims ~10-15%
             local prim, sk, csum, cn = 0, 0, 0, 0
+            local hasOre, hasHerb = false, false
             for _, p in ipairs(full) do
+                if p.kind == "ore" then hasOre = true elseif p.kind == "herb" then hasHerb = true end
                 if p.kind == primary then prim = prim + 1 end
                 if p.chance then csum, cn = csum + p.chance, cn + 1 end
                 local b = skillBand(p.kind, p.skill)
@@ -473,6 +513,9 @@ function Route.Zones(itemID)
             local z = { map = m, n = #full, len = per * #full, per = per, kind = primary, share = prim / #full, skillN = sk,
                 chance = cn > 0 and (csum / cn) or nil }
             z.gph, z.measured = Route.GoldPerHour(itemID, z)
+            -- Mining + Herb on one loop: the estimate counts both, not just this reagent
+            z.combo = db().combine and hasOre and hasHerb or nil
+            if z.combo and not z.measured then z.gph = comboGph(z, full) or z.gph end
             out[#out + 1] = z
         end
     end
@@ -554,6 +597,18 @@ function Route.BestOverlapZones(limit)
     local out = {}
     for i = 1, math.min(want, #top) do out[i] = top[i] end
     return out
+end
+
+-- Contested Zone Memory: the best-ranked other zone for this item that hasn't looked busy lately
+function Route.QuietBackup(itemID, mapID)
+    if not (itemID and ns.ZoneTraffic) then return nil end
+    for _, z in ipairs(Route.Zones(itemID)) do
+        if z.map ~= mapID and not z.danger and z.n >= 8 then
+            local _, _, st = ns.ZoneTraffic(z.map)
+            if st ~= "high" then return z.map end
+        end
+    end
+    return nil
 end
 
 function Route.LapText(len)
@@ -655,7 +710,16 @@ function Route.SetTarget(i, quiet)
     A.waiting = not found
     if i == A.idx then return end
     if A.idx then
-        if (A.dir == 1 and i < A.idx) or (A.dir == -1 and i > A.idx) then A.laps = A.laps + 1 end
+        if (A.dir == 1 and i < A.idx) or (A.dir == -1 and i > A.idx) then
+            A.laps = A.laps + 1
+            local t = now()
+            if A.lapAt then A.lastLap = t - A.lapAt end      -- how long the lap you just finished took
+            A.lapAt = t
+            if Route.Toast then
+                local ls = A.lastLap and math.floor(A.lastLap + 0.5)
+                Route.Toast("Lap " .. A.laps .. " complete" .. (ls and ns.Gray(string.format("  ·  %d:%02d", math.floor(ls / 60), ls % 60)) or ""), "lap")
+            end
+        end
         if not quiet then ns.PlayUISound("step") end
     end
     A.idx = i
@@ -732,6 +796,26 @@ function Route.SessionValue(S)
     return v, priced
 end
 
+-- a finished run goes to Personal Run History when it lasted 3+ minutes or brought in 3+ items
+local function recordRun(S)
+    if not (S and S.map and ns.RecordRun) or S.recorded then return end
+    local items, top, topN = 0, nil, 0
+    for id, n in pairs(S.gained or {}) do
+        items = items + n
+        if n > topN then top, topN = id, n end
+    end
+    if (S.secs or 0) < 180 and items < 3 then return end
+    S.recorded = true
+    local val = Route.SessionValue(S)
+    local label = ns.ItemName(top or S.item)
+    if S.combo then label = label .. " + herbs" end
+    ns.RecordRun({ mapID = S.map, zone = ns.ZoneName(S.map), itemsLabel = label, item = S.item,
+        durationSec = math.floor(S.secs + 0.5), earnedCopper = math.floor(val + 0.5),
+        gphCopper = (S.secs >= 60 and val > 0) and math.floor(val * 3600 / S.secs + 0.5) or 0,
+        items = items, ts = wall() })
+end
+Route.RecordRun = recordRun
+
 local function saveSession()
     local S = Route.session
     if not (S and S.secs >= 60) then return end
@@ -753,7 +837,7 @@ Route.SaveSession = saveSession
 
 function Route.ResetSession()
     local A = Route.active
-    saveSession()
+    saveSession(); recordRun(Route.session)
     Route.session = A and { item = A.item, map = A.map, secs = 0, gained = {}, nodes = 0, counts = snapshot(A) } or nil
     ns.Fire("ROUTE_TARGET")
 end
@@ -816,9 +900,13 @@ function Route.Start(itemID, mapID, quiet)
     db().last = { itemID, mapID }       -- for "Resume route" on the Home page
     db().hud = true
     if not (Route.session and Route.session.item == itemID and Route.session.map == mapID) then
-        saveSession()
+        saveSession(); recordRun(Route.session)
         Route.session = { item = itemID, map = mapID, secs = 0, gained = {}, nodes = 0 }
     end
+    Route.active.combo = kinds.ore and kinds.herb or nil
+    Route.session.combo = Route.active.combo
+    Route.active.lapAt = now()
+    Route.chain = nil
     Route.session.counts = snapshot(Route.active)
     for k in pairs(kinds) do if k == primary then enableTracking(k) end end
     Route.FromNearest()
@@ -843,9 +931,10 @@ function Route.Stop()
         ns.Print(msg)
         if ns.ShowToast then ns.ShowToast(msg, nil, 5) end
     end
-    saveSession()
+    saveSession(); recordRun(S)
     Route.active = nil
     Route.session = nil
+    Route.chain = nil
     db().active = nil
     clearWaypoint()
     ns.Fire("ROUTE_CHANGED")
@@ -890,12 +979,17 @@ local function onLoot(msg)
     if not (id and A.loot[id]) then return end
     if pushed and now() - lastGather > 3 then return end
     S.gained[id] = (S.gained[id] or 0) + n
+    do
+        local p = ns.Prices.Get(id)
+        Route.Toast(ns.Accent("+" .. n) .. " " .. ns.ItemName(id) .. (p and p > 0 and ns.Gray("  ·  " .. ns.Prices.Money(p * n)) or ""), "gather")
+    end
     if A.pending then
         local st = stats(A.map)
         local s = st[A.pending.key] or { 0, 0 }
         s[1] = (s[1] or 0) + 1
         st[A.pending.key] = s
         S.nodes = S.nodes + 1
+        if ns.RecordTraffic then ns.RecordTraffic(A.map, true) end
         for _, nd in ipairs(A.nodes) do
             if nd.key == A.pending.key then nd.visited = now(); remember(A.map, nd); break end
         end
@@ -920,6 +1014,8 @@ local function onBags()
             if have >= need then
                 if not A.goalDone[id] then
                     A.goalDone[id] = true
+                    Route.Toast(ns.Color("ff2ecc71", math.min(have, need) .. "/" .. need) .. " " .. ns.ItemName(id) .. " Complete", "goal")
+                    if id == A.item then Route.OfferNextGoal(id, have, need) end
                     local msg = string.format("Goal reached: %s %d/%d", ns.ItemName(id), have, need)
                     ns.Print(msg)
                     if UIErrorsFrame then UIErrorsFrame:AddMessage(msg, 0.3, 1, 0.3) end
@@ -936,6 +1032,25 @@ local function onBags()
         return
     end
     ns.Fire("ROUTE_TARGET")
+end
+
+-- the next shopping-list item still to get that has a farming route (nodes you can gather)
+function Route.NextGoal(exceptID)
+    local best
+    for id, need in pairs(SupplylineDB.list or {}) do
+        if id ~= exceptID and Route.HasNodes(id) and ns.ItemCount(id) < need and #Route.Zones(id) > 0 then
+            local name = ns.ItemName(id) or ""
+            if not best or name < best.name then best = { id = id, name = name } end
+        end
+    end
+    return best and best.id
+end
+-- a goal on the route was just reached: offer the next item on the list in the route window
+function Route.OfferNextGoal(doneID, have, need)
+    local nextID = Route.NextGoal(doneID)
+    if not nextID then return end
+    Route.chain = { done = doneID, have = have, need = need, nextID = nextID }
+    if Route.ShowChain then Route.ShowChain() end
 end
 
 function Route.Goals()
@@ -1135,7 +1250,7 @@ local function hudLayout()
             dr:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\PulseRing")
             hud.dotRings[i] = dr
         end
-        local c = KIND_COLOR[nd.kind] or ns.PIN_COLOR.nodes
+        local c = nodeColor(A, nd.kind)
         d:SetVertexColor(c[1], c[2], c[3], 1)
         d:SetSize(DOT_UP, DOT_UP); rm:SetSize(DOT_UP + 2, DOT_UP + 2)
         d:ClearAllPoints(); rm:ClearAllPoints(); dr:ClearAllPoints()
@@ -1177,6 +1292,7 @@ local function hudUpdate()
         hud.player:Hide(); hud.target:Hide(); hud.dir:Hide(); hud.guide:Hide()
         if hud.targetRim then hud.targetRim:Hide() end
         if hud.pulse then hud.pulse:Hide() end
+        if hud.pulseAnims then for _, ag in ipairs(hud.pulseAnims) do ag:Stop() end end
         return
     end
     if hud.money then hud.money:Show() end
@@ -1239,7 +1355,7 @@ local function hudUpdate()
     end
     local f = facing()
     local tg = A.nodes[A.idx]
-    local tc = KIND_COLOR[tg.kind] or ns.PIN_COLOR.nodes
+    local tc = nodeColor(A, tg.kind)
     hud.target:SetVertexColor(tc[1], tc[2], tc[3], 1)
     if pov then
         povDraw(true)
@@ -1266,6 +1382,7 @@ local function hudUpdate()
         hud.pulse:ClearAllPoints()
         hud.pulse:SetPoint("CENTER", hud.target, "CENTER")
         hud.pulse:Show()
+        if hud.pulseAnims then for _, ag in ipairs(hud.pulseAnims) do if not ag:IsPlaying() then ag:Play() end end end
     end
     hud.title:SetText(ns.KeyIcon(ROUTE_SOURCE[A.kind] or "nodes", 13) .. ns.ItemName(A.item) .. (db().combine and " +" or "") .. ns.Gray("  " .. ns.ZoneName(A.map)))
     -- the status pill, bottom-left of the map
@@ -1381,6 +1498,79 @@ local function fitLine(fs, parts, room, sep)
     end
 end
 
+-- respawn-aware pacing: how a lap compares with the respawn estimate. Laps much shorter than the
+-- respawn time mean you're arriving before the nodes are back.
+-- returns state ("ahead", "pace", "ready"), the lap seconds used, whether that's an estimate
+function Route.Pace(A)
+    A = A or Route.active
+    if not A then return nil end
+    local resp = math.max(1, db().respawn or 300)
+    local lap, est = A.lastLap, false
+    if not lap then lap, est = (A.len or 0) / MOUNT_YPS + #A.nodes * GATHER_S * 0.5, true end
+    local r = lap / resp
+    local state = (A.waiting or r < 0.75) and "ahead" or (r < 1 and "pace" or "ready")
+    return state, lap, est, resp
+end
+local PACE_COLOR = { ready = { 0.18, 0.8, 0.443 }, pace = { 0, 0.812, 1 }, ahead = { 1, 0.69, 0.13 } }
+local PACE_ORDER = { "ready", "pace", "ahead" }
+local function paintPace(m, state)
+    if not m.pace then
+        m.pace = {}
+        for i = 1, 3 do
+            local t = m:CreateTexture(nil, "ARTWORK", nil, 2)
+            t:SetHeight(2)
+            m.pace[i] = t
+        end
+        local function place()
+            local w = math.max(30, (m:GetWidth() or 120) - 8)
+            local seg = (w - 4) / 3
+            for i, t in ipairs(m.pace) do
+                t:ClearAllPoints(); t:SetPoint("TOPLEFT", m, "TOPLEFT", 4 + (i - 1) * (seg + 2), -2); t:SetWidth(seg)
+            end
+        end
+        m:HookScript("OnSizeChanged", place); place()
+    end
+    for i, key in ipairs(PACE_ORDER) do
+        local c = PACE_COLOR[key]
+        m.pace[i]:SetColorTexture(c[1], c[2], c[3], key == state and 1 or 0.18)
+        m.pace[i]:SetShown(state ~= nil)
+    end
+end
+
+-- rolling numbers: the footer's gold an hour and earned value roll to each new value over 0.30s
+-- (eased out) instead of jumping. A short driver re-draws the footer while it rolls, then stops.
+-- They snap when the window has just opened, is hidden, or the value hasn't changed.
+local function rolled(m, key, target)
+    m.roll = m.roll or {}
+    local R = m.roll[key]
+    if target == nil then m.roll[key] = nil; return nil end
+    if not R or m.rollSnap or not m:IsVisible() then
+        m.roll[key] = { cur = target, from = target, to = target, k = 1 }
+        return target
+    end
+    if R.to ~= target then
+        R.from, R.to, R.k = R.cur, target, 0
+        if math.abs(R.to - R.from) < 1 then R.cur, R.k = target, 1; return target end
+        m.rollDrv = m.rollDrv or CreateFrame("Frame", nil, m)
+        if not m.rollDrv:GetScript("OnUpdate") then
+            m.rollDrv:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+            m.rollDrv:SetScript("OnUpdate", function(self, el)
+                local busy = false
+                for _, r in pairs(m.roll) do
+                    if r.k < 1 then
+                        r.k = math.min(1, r.k + (el or 0.016) / 0.30)
+                        r.cur = r.from + (r.to - r.from) * (1 - (1 - r.k) ^ 3)
+                        if r.k < 1 then busy = true else r.cur = r.to end
+                    end
+                end
+                m.rolling = true; Route.UpdateMoney(); m.rolling = nil
+                if not busy then self:SetScript("OnUpdate", nil) end
+            end)
+        end
+    end
+    return R.cur
+end
+
 -- the gold panel: a 2-line footer under the map; hover it for the full breakdown
 function Route.UpdateMoney()
     if not (hud and hud:IsShown() and hud.money) then return end
@@ -1409,8 +1599,11 @@ function Route.UpdateMoney()
     local SEP = ns.Gray("  ·  ")
     -- line 1: gold per hour, then how settled it is, then the estimate
     local l1 = {}
+    local showGph = rolled(m, "gph", (secs >= 60 and value > 0) and math.floor(value * 3600 / secs) or nil)
+    local showVal = rolled(m, "val", value > 0 and math.floor(value) or nil)
+    m.rollSnap = nil
     if secs >= 60 and value > 0 then
-        l1[1] = ns.Accent(Money(value * 3600 / secs) .. "/hr")
+        l1[1] = ns.Accent(Money(math.floor(showGph or 0)) .. "/hr")
         if secs < 600 then l1[#l1 + 1] = ns.Gray("Settling") end
         if estTxt then l1[#l1 + 1] = ns.Gray(estTxt) end
     elseif estTxt then
@@ -1425,7 +1618,16 @@ function Route.UpdateMoney()
     local top = rows[1]
     local l2 = { clock(secs) }
     l2[#l2 + 1] = top and (top.n .. "x " .. ns.ItemName(top.id)) or ns.Gray("No loot yet")
-    l2[#l2 + 1] = value > 0 and Money(value) or ns.Gray("0")
+    l2[#l2 + 1] = value > 0 and Money(math.floor(showVal or value)) or ns.Gray("0")
+    local pace, lapSecs, lapEst, resp = Route.Pace(A)
+    if m.rolling then   -- mid-roll: only the two lines change; skip the rest
+        local room = math.max(60, (m:GetWidth() or hudW()) - 22)
+        if pace == "ahead" then l2[#l2 + 1] = ns.Color("ffffb020", "Ahead of spawns") end
+        fitLine(m.line1, l1, room, SEP); fitLine(m.line2, l2, room, SEP)
+        return
+    end
+    paintPace(m, pace)
+    if pace == "ahead" then l2[#l2 + 1] = ns.Color("ffffb020", "Ahead of spawns") end
     local room = math.max(60, (m:GetWidth() or hudW()) - 22)     -- clear of the resize grip
     fitLine(m.line1, l1, room, SEP)
     fitLine(m.line2, l2, room, SEP)
@@ -1433,6 +1635,12 @@ function Route.UpdateMoney()
     -- everything else waits in the hover tooltip
     local tip = {}
     tip[#tip + 1] = { ns.Gray("This run ") .. clock(secs) .. ns.Gray("   Items ") .. items .. ns.Gray("   Earned ") .. (value > 0 and Money(value) or "0") }
+    if pace then
+        local word = pace == "ahead" and ns.Color("ffffb020", "Ahead of spawns · Widen loop")
+            or (pace == "pace" and ns.Accent("On pace") or ns.Color("ff2ecc71", "On pace · nodes back each lap"))
+        tip[#tip + 1] = { ns.Gray("Pace ") .. word, ns.Gray(string.format("Lap %s%s vs respawn ~%s", clock(lapSecs), lapEst and " (est.)" or "", clock(resp))) }
+    end
+    if A and A.combo then tip[#tip + 1] = { ns.Gray("Combo route: ") .. ns.Color("ff00cfff", "ore") .. ns.Gray(" and ") .. ns.Color("ff2ecc71", "herbs") .. ns.Gray(" on one loop") } end
     if estTxt then
         local live = (Route.LIVE_POOL and Route.LIVE_POOL[A.kind]) or 0.25
         tip[#tip + 1] = { ns.Gray(string.format("Estimate assumes ~%d%% of spots are up, solo farming, and a 5%% AH cut.", math.floor(live * 100 + 0.5))) }
@@ -1458,6 +1666,125 @@ function Route.UpdateMoney()
     m.tip = tip
     if m.tipOpen then m:ShowTip() end
     fitHeight()
+end
+
+-- toast pills: small notes stacked above the route footer (node gathered, goal reached, lap done).
+-- At most 3 at once, the oldest leaves first. Each one rises and fades in (0.18s), stays 2.4s, fades
+-- out (0.25s); the rest slide down into its place. All native animations plus a short slide driver.
+local TOAST_H, TOAST_GAP, TOAST_MAX = 20, 4, 3
+local toasts, toastPool = {}, {}
+local toastSlide
+local function toastBase()
+    local chain = hud.chainCard and hud.chainCard:IsShown()
+    return chain and (32 + hud.chainCard:GetHeight() + 6) or 32
+end
+local function layoutToasts(instant)
+    local base = toastBase()
+    for i, t in ipairs(toasts) do
+        t.ty = base + (#toasts - i) * (TOAST_H + TOAST_GAP)    -- newest lowest, nearest the footer
+        if instant or not t.y then t.y = t.ty; t:ClearAllPoints(); t:SetPoint("BOTTOMRIGHT", hud.canvas, "BOTTOMRIGHT", -6, t.y) end
+    end
+    toastSlide = toastSlide or CreateFrame("Frame", nil, hud)
+    toastSlide:SetScript("OnUpdate", function(self, el)
+        local busy = false
+        for _, t in ipairs(toasts) do
+            if t.y ~= t.ty then
+                local step = (t.ty - t.y) * math.min(1, (el or 0.016) * 14)
+                if math.abs(t.ty - t.y) < 0.5 then t.y = t.ty else t.y = t.y + step; busy = true end
+                t:ClearAllPoints(); t:SetPoint("BOTTOMRIGHT", hud.canvas, "BOTTOMRIGHT", -6, math.floor(t.y + 0.5))
+            end
+        end
+        if not busy then self:SetScript("OnUpdate", nil) end
+    end)
+end
+local function removeToast(t)
+    for i, x in ipairs(toasts) do if x == t then table.remove(toasts, i) break end end
+    t:Hide(); t.y = nil
+    toastPool[#toastPool + 1] = t
+    if hud and hud:IsShown() then layoutToasts() end
+end
+local function newToast()
+    local t = table.remove(toastPool)
+    if t then return t end
+    t = CreateFrame("Frame", nil, hud.canvas)
+    t:SetFrameLevel(hud.canvas:GetFrameLevel() + 32)
+    t:SetHeight(TOAST_H)
+    t.bg = ns.BorderPill(t, "BACKGROUND", 0):Follow(t)
+    t.icon = t:CreateTexture(nil, "OVERLAY"); t.icon:SetSize(12, 12); t.icon:SetPoint("LEFT", 8, 0)
+    t.text = t:CreateFontString(nil, "OVERLAY"); t.text:SetFontObject(ns.fontMicro or ns.font)
+    t.text:SetPoint("LEFT", t.icon, "RIGHT", 5, 0); t.text:SetJustifyH("LEFT"); t.text:SetWordWrap(false)
+    local ag = t:CreateAnimationGroup()
+    local d = ag:CreateAnimation("Translation"); d:SetOrder(1); d:SetDuration(0); d:SetOffset(0, -8)
+    local a = ag:CreateAnimation("Alpha"); a:SetOrder(2); a:SetFromAlpha(0); a:SetToAlpha(1); a:SetDuration(0.18); a:SetSmoothing("OUT")
+    local u = ag:CreateAnimation("Translation"); u:SetOrder(2); u:SetOffset(0, 8); u:SetDuration(0.18); u:SetSmoothing("OUT")
+    local hold = ag:CreateAnimation("Alpha"); hold:SetOrder(3); hold:SetFromAlpha(1); hold:SetToAlpha(1); hold:SetDuration(2.4)
+    local out = ag:CreateAnimation("Alpha"); out:SetOrder(4); out:SetFromAlpha(1); out:SetToAlpha(0); out:SetDuration(0.25)
+    ag:SetScript("OnFinished", function() removeToast(t) end)
+    t.anim = ag
+    return t
+end
+function Route.Toast(text, kind)
+    if not (hud and hud:IsShown() and hud.canvas and hud.canvas:IsVisible()) then return end
+    while #toasts >= TOAST_MAX do local old = toasts[1]; old.anim:Stop(); removeToast(old) end
+    local t = newToast()
+    local goal = kind == "goal"
+    local c = goal and { 0.18, 0.8, 0.443 } or ns.T.accent
+    t.bg:SetFill(0.02, 0.025, 0.03, 0.94); t.bg:SetEdge(c[1], c[2], c[3], 0.9)
+    if goal then
+        t.icon:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\CheckCircle"); t.icon:SetSize(12, 12); t.icon:SetVertexColor(1, 1, 1, 1)
+    else
+        t.icon:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\PillDisc"); t.icon:SetSize(6, 6); t.icon:SetVertexColor(c[1], c[2], c[3], 1)
+    end
+    t.text:SetFontObject(ns.fontMicro or ns.font)
+    t.text:SetText(text)
+    local maxW = math.max(80, (hud.canvas:GetWidth() or 200) - 12)
+    t:SetWidth(math.min(maxW, math.ceil(t.text:GetStringWidth() or 60) + 30))
+    toasts[#toasts + 1] = t
+    t:Show()
+    layoutToasts()
+    t.y = t.ty; t:ClearAllPoints(); t:SetPoint("BOTTOMRIGHT", hud.canvas, "BOTTOMRIGHT", -6, t.y)
+    t.anim:Stop(); t.anim:Play()
+end
+function Route.ClearToasts()
+    for i = #toasts, 1, -1 do local t = toasts[i]; t.anim:Stop(); removeToast(t) end
+end
+
+-- auto-chain: when the route's reagent reaches its shopping-list goal, a small card on the map offers the
+-- next item still to get. Built the first time it's needed; never blocks the map's buttons.
+function Route.ShowChain()
+    local C = Route.chain
+    if not (hud and hud.canvas) then return end
+    local card = hud.chainCard
+    if not C then if card then card:Hide() end return end
+    if not card then
+        card = CreateFrame("Frame", nil, hud.canvas)
+        card:SetFrameLevel(hud.canvas:GetFrameLevel() + 30)
+        card:SetPoint("BOTTOMLEFT", hud.canvas, "BOTTOMLEFT", 6, 32)
+        card:SetPoint("BOTTOMRIGHT", hud.canvas, "BOTTOMRIGHT", -6, 32)
+        card:SetHeight(56)
+        card.bg = ns.BorderPill(card, "BACKGROUND", 0):Follow(card)
+        card.bg:SetFill(0.03, 0.06, 0.05, 0.94); card.bg:SetEdge(0.18, 0.8, 0.443, 0.55)
+        card.check = card:CreateTexture(nil, "OVERLAY")
+        card.check:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\CheckCircle")
+        card.check:SetSize(14, 14); card.check:SetPoint("TOPLEFT", 12, -8)
+        card.text = card:CreateFontString(nil, "OVERLAY"); card.text:SetFontObject(ns.font)
+        card.text:SetPoint("LEFT", card.check, "RIGHT", 6, 0); card.text:SetJustifyH("LEFT"); card.text:SetWordWrap(false)
+        card.close = ns.CloseButton(card, function() Route.chain = nil; card:Hide() end)
+        card.close:SetPoint("TOPRIGHT", -6, -4)
+        card.go = ns.FlatButton(card, "", 120, 22, function()
+            local nxt = Route.chain and Route.chain.nextID
+            Route.chain = nil; card:Hide()
+            if nxt then Route.Start(nxt) end
+        end, "solid")
+        card.go:SetPoint("BOTTOMLEFT", 10, 6); card.go:SetPoint("BOTTOMRIGHT", -10, 6)
+        hud.chainCard = card
+    end
+    card.text:SetText(ns.Green(math.min(C.have, C.need) .. "/" .. C.need) .. "  " .. ns.ItemName(C.done))
+    card.go:SetText("Switch \226\134\146 " .. ns.ItemName(C.nextID))
+    card.go:ClearAllPoints(); card.go:SetPoint("BOTTOMLEFT", 10, 6); card.go:SetPoint("BOTTOMRIGHT", -10, 6)
+    card:Show()
+    if ns.SpringPop then ns.SpringPop(card.check, 0.5, 1.18, 0.22) end
+    if #toasts > 0 then layoutToasts() end
 end
 
 -- the session's numbers, and one point on the gold-per-hour chart every 30 seconds
@@ -1896,9 +2223,24 @@ local function buildHUD()
     lock:SetSize(14, 14); lock:SetPoint("RIGHT", close, "LEFT", -4, 0)
     lock.t = lock:CreateTexture(nil, "ARTWORK"); lock.t:SetAllPoints()
     hud.lock = lock
+    -- the padlock morphs: a quick 1.0 -> 1.22 -> 1.0 bounce, and its tint blends to cyan (locked) or grey
+    local morph = { k = 0, from = nil, to = nil }
+    lock.morphDrv = CreateFrame("Frame", nil, lock)
+    local function morphStep(self, el)
+        morph.k = math.min(1, morph.k + (el or 0.016) / 0.16)
+        local e = morph.k * (2 - morph.k)
+        local a, b = morph.from, morph.to
+        lock.t:SetVertexColor(a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e, a[3] + (b[3] - a[3]) * e, 1)
+        if morph.k >= 1 then self:SetScript("OnUpdate", nil) end
+    end
     lock:SetScript("OnClick", function()
         db().locked = not db().locked
+        local was = db().locked and ns.T.dim or ns.T.accent
         applyHudLook()
+        morph.from, morph.to, morph.k = was, db().locked and ns.T.accent or ns.T.dim, 0
+        lock.t:SetVertexColor(was[1], was[2], was[3], 1)
+        lock.morphDrv:SetScript("OnUpdate", morphStep)
+        ns.SpringPop(lock.t, 1, 1.22, 0.16)
     end)
     lock:SetScript("OnEnter", function(self)
         self.t:SetVertexColor(1, 1, 1, 1)
@@ -1937,11 +2279,23 @@ local function buildHUD()
     top:SetAllPoints(hud.inner); top:SetFrameLevel(hud.inner:GetFrameLevel() + 5)
     hud.guide = top:CreateLine(nil, "ARTWORK")
     hud.guide:SetThickness(1.5); hud.guide:SetColorTexture(1, 1, 1, 0.85); hud.guide:Hide()
-    -- the next node: a crisp cyan ring (no scaling animation, so it stays sharp) round a larger dot
+    -- the next node: a dashed cyan ring that turns slowly and breathes (no scaling, so it stays sharp).
+    -- Both loops are native AnimationGroups, played only while a route runs and the window shows.
     hud.pulse = top:CreateTexture(nil, "OVERLAY", nil, 1)
-    hud.pulse:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\PulseRing")
-    hud.pulse:SetVertexColor(ns.T.accent[1], ns.T.accent[2], ns.T.accent[3], 1)
+    hud.pulse:SetTexture("Interface\\AddOns\\Supplyline\\Media\\UI\\DashRing")
+    hud.pulse:SetVertexColor(1, 1, 1, 1)
     hud.pulse:SetSize(DOT_TARGET + 8, DOT_TARGET + 8); hud.pulse:Hide()
+    if hud.pulse.CreateAnimationGroup then
+        local spin = hud.pulse:CreateAnimationGroup()
+        local r = spin:CreateAnimation("Rotation"); r:SetDegrees(-360); r:SetDuration(6)
+        if r.SetOrigin then r:SetOrigin("CENTER", 0, 0) end
+        spin:SetLooping("REPEAT")
+        local breathe = hud.pulse:CreateAnimationGroup()
+        local a = breathe:CreateAnimation("Alpha"); a:SetFromAlpha(0.65); a:SetToAlpha(1); a:SetDuration(0.7); a:SetSmoothing("IN_OUT")
+        breathe:SetLooping("BOUNCE")
+        hud.pulseAnims = { spin, breathe }
+    end
+    hud.ripple = ns.MakeRipple(top, "OVERLAY", 0)
     hud.targetRim = top:CreateTexture(nil, "OVERLAY", nil, 2)
     hud.targetRim:SetTexture(MASK); hud.targetRim:SetVertexColor(0.02, 0.03, 0.04, 0.9)
     hud.targetRim:SetSize(DOT_TARGET + 2, DOT_TARGET + 2); hud.targetRim:Hide()
@@ -1979,8 +2333,7 @@ local function buildHUD()
         b.t = b:CreateFontString(nil, "OVERLAY"); b.t:SetFontObject(ns.fontMicro or ns.font); b.t:SetPoint("CENTER", 0, 0)
         b.t:SetText(label)
         b:SetSize(math.ceil(b.t:GetStringWidth() or 24) + 14, 14)
-        b.fill = ns.Pill(b, "fill", "BACKGROUND", 1):Follow(b, 0, 0)
-        b.fill:SetColor(A0[1], A0[2], A0[3], 1)
+        b:SetFrameLevel(tg:GetFrameLevel() + 2)
         b:SetScript("OnClick", function()
             local want = key == "pov"
             if povOn() ~= want then
@@ -2007,15 +2360,58 @@ local function buildHUD()
     sPov:SetPoint("LEFT", tg, "LEFT", 2, 0)
     sMap:SetPoint("LEFT", sPov, "RIGHT", 0, 0)
     tg:SetWidth(2 + sPov:GetWidth() + sMap:GetWidth() + 2)
-    function tg:Paint()
+    -- one cyan pill under the active part; switching slides it across (0.18s, eased out) and the text
+    -- flips to dark-on-cyan as the pill passes the middle
+    tg.knob = CreateFrame("Frame", nil, tg)
+    tg.knob:SetFrameLevel(tg:GetFrameLevel() + 1)
+    tg.knob:SetHeight(14)
+    tg.knob.fill = ns.Pill(tg.knob, "fill", "BACKGROUND", 1):Follow(tg.knob, 0, 0)
+    tg.knob.fill:SetColor(A0[1], A0[2], A0[3], 1)
+    local function segBox(b) return (b == sPov) and 2 or (2 + sPov:GetWidth()), b:GetWidth() end
+    local glide = { k = 1, x0 = 0, w0 = 0, x1 = 0, w1 = 0 }
+    local function placeKnob(x, w)
+        tg.knob:ClearAllPoints(); tg.knob:SetPoint("LEFT", tg, "LEFT", math.floor(x + 0.5), 0)
+        tg.knob:SetWidth(math.max(14, math.floor(w + 0.5)))
+    end
+    local glideDrv = CreateFrame("Frame", nil, tg)
+    tg.glideDrv = glideDrv
+    local function glideStep(self, el)
+        glide.k = math.min(1, glide.k + (el or 0.016) / 0.18)
+        local e = 1 - (1 - glide.k) ^ 3
+        placeKnob(glide.x0 + (glide.x1 - glide.x0) * e, glide.w0 + (glide.w1 - glide.w0) * e)
+        if glide.k >= 0.5 and not glide.flipped then glide.flipped = true; tg:PaintText() end
+        if glide.k >= 1 then self:SetScript("OnUpdate", nil) end
+    end
+    function tg:PaintText()
         local pov = povOn()
+        local halfway = glide.k >= 0.5
         for _, b in ipairs(self.segs) do
-            local on = (b.key == "pov") == pov
-            b.fill:SetShown(on)
+            local on = (b.key == (self.knobKey or "map"))
+            if not halfway then on = not on end   -- still over the old part for the first half of the slide
             if on then b.t:SetTextColor(0.02, 0.05, 0.07, 1)
             elseif b.hover then b.t:SetTextColor(0.90, 0.95, 0.99, 1)
             else b.t:SetTextColor(0.60, 0.64, 0.70, 1) end
         end
+    end
+    function tg:Paint()
+        local key = povOn() and "pov" or "map"
+        local b = key == "pov" and sPov or sMap
+        local x1, w1 = segBox(b)
+        if self.knobKey ~= key and self.knobKey and self:IsVisible() then
+            local cur = self.knobKey == "pov" and sPov or sMap
+            glide.x0, glide.w0 = segBox(cur)
+            if glide.k < 1 then   -- switched again mid-slide: start from where the pill is now
+                local e = 1 - (1 - glide.k) ^ 3
+                glide.x0 = glide.x0 + (glide.x1 - glide.x0) * e
+            end
+            glide.x1, glide.w1, glide.k, glide.flipped = x1, w1, 0, false
+            self.knobKey = key
+            glideDrv:SetScript("OnUpdate", glideStep)
+        elseif glide.k >= 1 or self.knobKey ~= key then
+            self.knobKey = key; glide.k = 1; glideDrv:SetScript("OnUpdate", nil)
+            placeKnob(x1, w1)
+        end
+        self:PaintText()
     end
     tg:Paint(); tg:Hide()
     hud.povToggle = tg
@@ -2043,6 +2439,7 @@ local function buildHUD()
     m:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
     m:SetHeight(80)
     hud.money = m
+    hud:HookScript("OnShow", function() m.rollSnap = true end)   -- just opened: show the numbers, don't roll
     local div = m:CreateTexture(nil, "ARTWORK"); div:SetColorTexture(ns.T.border[1], ns.T.border[2], ns.T.border[3], 1)
     m.div = div
     div:SetHeight(1); div:SetPoint("TOPLEFT", 0, 0); div:SetPoint("TOPRIGHT", 0, 0)
@@ -2537,7 +2934,7 @@ local function minimapUpdate()
                         d:SetPoint("CENTER", Minimap, "CENTER", x, y)
                         if isT then d:SetSize(12, 12); d:SetVertexColor(1, 1, 1, 1)
                         else
-                            local kc = KIND_COLOR[nd.kind] or c
+                            local kc = nodeColor(A, nd.kind, c)
                             d:SetSize(7, 7); d:SetVertexColor(kc[1], kc[2], kc[3], isUp(nd) and 1 or 0.3)
                         end
                         d:Show()
@@ -2614,6 +3011,7 @@ local function tick(_, el)
                         if A.pending and A.pending.key ~= nd.key then
                             local st = stats(A.map); local s = st[A.pending.key] or { 0, 0 }
                             s[2] = (s[2] or 0) + 1; st[A.pending.key] = s
+                            if ns.RecordTraffic then ns.RecordTraffic(A.map, false) end
                         end
                         A.pending = { key = nd.key, t = t }
                         nd.visited = t
@@ -2625,6 +3023,7 @@ local function tick(_, el)
             if A.pending and t - A.pending.t > HIT_WINDOW then
                 local st = stats(A.map); local s = st[A.pending.key] or { 0, 0 }
                 s[2] = (s[2] or 0) + 1; st[A.pending.key] = s
+                if ns.RecordTraffic then ns.RecordTraffic(A.map, false) end
                 A.pending = nil
             end
             if hitTarget or (not A.waiting and not isUp(A.nodes[A.idx])) then Route.SetTarget(A.idx + A.dir)
@@ -2647,6 +3046,8 @@ updateTicker()
 ns.On("ROUTE_CHANGED", function()
     -- a route started: show the window; stopped: hide it until the next one starts
     if hud then hud._fit = nil end
+    if hud and hud.chainCard and not Route.chain then hud.chainCard:Hide() end
+    if not Route.active and Route.ClearToasts then Route.ClearToasts() end
     if Route.active then
         if db().hud then Route.ShowHUD(true) end
     elseif hud and hud:IsShown() then
@@ -2657,7 +3058,17 @@ ns.On("ROUTE_CHANGED", function()
     worldMapDraw()
     if ns.MiniMap and ns.MiniMap.frame then ns.MiniMap:Redraw() end
 end)
-ns.On("ROUTE_TARGET", function() if ns.MiniMap and ns.MiniMap.frame then ns.MiniMap:Redraw() end end)
+ns.On("ROUTE_TARGET", function()
+    if ns.MiniMap and ns.MiniMap.frame then ns.MiniMap:Redraw() end
+    -- the new next node drops into its ring with a ripple (next frame, once the HUD has moved it)
+    C_Timer.After(0, function()
+        if hud and hud:IsShown() and Route.active and hud.target and hud.target:IsShown() then
+            ns.PinDrop(hud.target, 10, 0.22)
+            if hud.targetRim then ns.PinDrop(hud.targetRim, 10, 0.22) end
+            if hud.ripple then hud.ripple:Fire(hud.target, (DOT_TARGET + 8) * 1.6) end
+        end
+    end)
+end)
 ns.On("PRICES_CHANGED", function() Route.ClearCache(); Route.UpdateMoney() end)
 ns.On("LOGIN", function()
     -- once: the new "Fit the route" view replaces the old whole-zone default

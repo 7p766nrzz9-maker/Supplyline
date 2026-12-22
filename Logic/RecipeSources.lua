@@ -115,9 +115,9 @@ local function itemSections(itemID, sections)
     end
     if src.favor then
         local f = src.favor
-        local s = section("favor", "Merchant's Favor (trade reputation)")
         local me = ns.PlayerFaction()
         local fac = (me == "A" or (not me and f[3] == "A")) and ns.TRADE_REP.A or ns.TRADE_REP.H
+        local s = section("favor", fac.name .. " (Merchant's Favor)")
         local t = { ns.Gold(f[1] .. " Merchant's Favor") }
         if f[2] then t[#t + 1] = ns.RepText(fac.id, f[2]) or (fac.name .. " " .. ns.STANDING[f[2]])
         else t[#t + 1] = ns.Gray("No reputation needed") end
